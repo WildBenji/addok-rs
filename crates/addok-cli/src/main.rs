@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use addok_cli::batch::{self, Format, Options, ReverseOptions};
-use addok_cli::geocoded::{FilterColumns, MIN_SCORE, PositionColumns, nearest_radius};
+use addok_cli::geocoded::{self, FilterColumns, Geocoding, PositionColumns, nearest_radius};
 use addok_cli::search_csv::flag;
 use addok_core::document::Document;
 use addok_core::index::{Index, NumberTable, OpenError, write_with_number_fields};
@@ -44,6 +44,10 @@ usage:
     --postcode-fallback on    search again without a wrong postcode (default: off)
     --plain-number on         answer the plain number a street holds without the typed
                               suffix: 12 for 12 BIS (default: off)
+    --limit N                 the results searched for each row, 1 to 100: the best one can
+                              change with it (default: 3, as addok-csv)
+    --round-scores off        write the scores unrounded, as search gives them (default: on,
+                              rounded to two decimals as addok-csv)
     --result-columns A,B      add the house number split: result_num, result_num_complement,
                               result_num_complement_short (default: none)
     --filters F=COL,F=COL     keep the results each row's value in COL allows, for each
@@ -185,9 +189,7 @@ fn batch_file(index: &str, input: &str, output: &str, options: &[&str]) -> Resul
     let mut result_columns = Vec::new();
     let (mut input_format, mut output_format) = (None, None);
     let (mut input_delimiter, mut output_delimiter) = (batch::DELIMITER, batch::DELIMITER);
-    let mut min_score = MIN_SCORE;
-    let mut postcode_fallback = false;
-    let mut plain_number = false;
+    let mut geocoding = Geocoding::default();
     let mut filters = FilterColumns::default();
     let (mut lat, mut lon) = (None, None);
     let mut cores = available_cores();
@@ -199,9 +201,11 @@ fn batch_file(index: &str, input: &str, output: &str, options: &[&str]) -> Resul
             ["--output-format", value] => output_format = Some(value),
             ["--input-delimiter", value] => input_delimiter = one(value)?,
             ["--output-delimiter", value] => output_delimiter = one(value)?,
-            ["--min-score", value] => min_score = value.parse().map_err(|_| USAGE.to_owned())?,
-            ["--postcode-fallback", value] => postcode_fallback = flag(value).ok_or(USAGE.to_owned())?,
-            ["--plain-number", value] => plain_number = flag(value).ok_or(USAGE.to_owned())?,
+            ["--min-score", value] => geocoding.min_score = value.parse().map_err(|_| USAGE.to_owned())?,
+            ["--postcode-fallback", value] => geocoding.postcode_fallback = flag(value).ok_or(USAGE.to_owned())?,
+            ["--plain-number", value] => geocoding.plain_number = flag(value).ok_or(USAGE.to_owned())?,
+            ["--limit", value] => geocoding.limit = geocoded::limit(value).ok_or(USAGE.to_owned())?,
+            ["--round-scores", value] => geocoding.round_scores = flag(value).ok_or(USAGE.to_owned())?,
             ["--filters", value] => filters = filter_columns(value)?,
             ["--lat", value] => lat = Some(value),
             ["--lon", value] => lon = Some(value),
@@ -217,10 +221,8 @@ fn batch_file(index: &str, input: &str, output: &str, options: &[&str]) -> Resul
     let table = batch::read(bytes, input_format).map_err(|e| format!("{input}: {e}"))?;
     let options = Options {
         columns,
-        min_score,
+        geocoding,
         threads: cores,
-        postcode_fallback,
-        plain_number,
         result_columns,
         filters,
         position: PositionColumns::named(lat, lon).map_err(|_| "--lat and --lon go together".to_owned())?,

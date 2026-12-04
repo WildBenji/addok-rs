@@ -25,7 +25,8 @@ use addok_core::index::Index;
 
 use crate::geocoded::{coordinate as read_coordinate, nearest_radius};
 use crate::geocoded::{
-    FilterColumns, Geocoded, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Warning, geocode, split_housenumber,
+    FilterColumns, Geocoded, Geocoding, LIMIT, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Warning, geocode,
+    split_housenumber,
 };
 use crate::pycsv::{self, Dialect};
 
@@ -133,6 +134,19 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
         Some(Ok(on)) => on,
         Some(Err(value)) => return bad(format!("Invalid parameter \"plain_number\": {value}")),
     };
+    // Not addok-csv's either: another limit than its 3, and the scores
+    // written as search gives them, unrounded.
+    let limit = match param("limit").map(|value| crate::geocoded::limit(value).ok_or(value)) {
+        None => LIMIT,
+        Some(Ok(limit)) => limit,
+        Some(Err(value)) => return bad(format!("Invalid parameter \"limit\": {value}")),
+    };
+    let round_scores = match param("round_scores").map(|value| flag(value).ok_or(value)) {
+        None => true,
+        Some(Ok(on)) => on,
+        Some(Err(value)) => return bad(format!("Invalid parameter \"round_scores\": {value}")),
+    };
+    let geocoding = Geocoding { min_score, postcode_fallback, plain_number, limit, round_scores };
 
     let (dialect, fieldnames, records, columns) = table(request, &content, dialect);
     let filter_columns = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
@@ -170,7 +184,7 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
             Some(Ok(center)) => center,
             Some(Err(title)) => return bad(format!("{title}, row {}", i + 1)),
         };
-        let geocoded = geocode(index, &query, &filters, center, min_score, postcode_fallback, plain_number).unwrap_or_else(|_| {
+        let geocoded = geocode(index, &query, &filters, center, &geocoding).unwrap_or_else(|_| {
             too_long.push(i + 1);
             None
         });
@@ -679,6 +693,50 @@ mod tests {
         assert_eq!(split[1], format!("{};12;b", before[1]));
         assert_eq!(split[2], format!("{};4;", before[2]));
         assert_eq!(split[3], format!("{};;", before[3]));
+    }
+
+    #[test]
+    fn writes_the_scores_and_searches_the_limit_asked_for() {
+        use addok_core::document::Document;
+        use addok_core::index::{AlignedBytes, write};
+        use addok_core::search::{Options, search_with};
+        let street = |id: &str, name: &str, postcode: &str, city: &str| {
+            format!(
+                r#"{{"id":"{id}","banId":null,"name":"{name}","postcode":"{postcode}","citycode":["{}"],"oldcitycode":null,"lon":2.89,"lat":42.69,"x":0,"y":0,"city":["{city}"],"oldcity":null,"context":"","type":"street","importance":0.5}}"#,
+                &id[..5]
+            )
+        };
+        let streets = [
+            street("66136_0001", "Rue Clément Marot", "66000", "Perpignan"),
+            street("66136_0002", "Rue Marcel Aymé", "66100", "Perpignan"),
+        ];
+        let mut bytes = AlignedBytes::default();
+        write(streets.map(|line| Document::from_ndjson(&line).unwrap()), &mut bytes).unwrap();
+        let index = Index::open(bytes).unwrap();
+        let query = "RUE MARCEL MAROT PERPIGNAN";
+        let found = search_with(&index, query, &Options { limit: 2, ..Options::default() }).unwrap();
+        let scores = |params: &[(&str, &str)]| {
+            let data = format!("id;q\n1;{query}\n").into_bytes();
+            let mut request = Request { data, filename: "a.csv".into(), ..Request::default() };
+            request.params.insert("columns".into(), vec!["q".into()]);
+            for &(name, value) in params {
+                request.params.entry(name.into()).or_default().push(value.into());
+            }
+            let body = String::from_utf8(search_csv(&index, &request)?.body).unwrap();
+            let mut lines = body.lines().map(|line| line.trim_start_matches('\u{feff}').split(';').collect::<Vec<_>>());
+            let (header, row) = (lines.next().unwrap(), lines.next().unwrap());
+            let cell = |name| row[header.iter().position(|&column| column == name).unwrap()].to_owned();
+            Ok::<_, Error>((cell("result_score"), cell("result_score_next")))
+        };
+        let rounded = |x| python_float(crate::geocoded::round(x));
+        let (score, next) = (python_float(found[0].score), python_float(found[1].score));
+        assert_ne!(score, rounded(found[0].score));
+        assert_eq!(scores(&[("limit", "2"), ("round_scores", "0")]).unwrap(), (score, next));
+        assert_eq!(scores(&[]).unwrap(), (rounded(found[0].score), rounded(found[1].score)));
+        for (name, value) in [("limit", "0"), ("round_scores", "maybe")] {
+            let refused = scores(&[(name, value)]);
+            assert_eq!(refused, Err(Error::BadRequest(format!("Invalid parameter \"{name}\": {value}"))));
+        }
     }
 
     #[test]

@@ -26,7 +26,8 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 
 use crate::geocoded::{
-    FilterColumns, Geocoded, PositionColumns, SPLIT_COLUMNS, Warning, coordinate, geocode, split_housenumber,
+    FilterColumns, Geocoded, Geocoding, PositionColumns, SPLIT_COLUMNS, Warning, coordinate, geocode,
+    split_housenumber,
 };
 use crate::pycsv::{self, Dialect};
 
@@ -79,15 +80,10 @@ impl Format {
 pub struct Options {
     /// The columns a row's query joins, in order: all of them if none.
     pub columns: Vec<String>,
-    /// The rounded score a best result must exceed.
-    pub min_score: f64,
+    /// How each row is searched and its answer written.
+    pub geocoding: Geocoding,
     /// Threads to geocode on, each taking 1,000 consecutive rows at a time.
     pub threads: usize,
-    /// Whether to search again without a wrong postcode.
-    pub postcode_fallback: bool,
-    /// Whether to answer the plain number a street holds without the
-    /// typed suffix.
-    pub plain_number: bool,
     /// The result columns asked for besides the default ones: those of
     /// `SPLIT_COLUMNS` named here are added, other names ignored.
     pub result_columns: Vec<String>,
@@ -236,7 +232,7 @@ pub fn geocode_table<B: AsRef<[u8]> + Sync>(
     };
 
     let geocoded = in_blocks(table.num_rows(), options.threads, |row| {
-        geocode(index, &query(row), &filters(row), centers[row], options.min_score, options.postcode_fallback, options.plain_number)
+        geocode(index, &query(row), &filters(row), centers[row], &options.geocoding)
     });
     let too_long: Vec<usize> = (1..).zip(&geocoded).filter(|(_, geocoded)| geocoded.is_err()).map(|(row, _)| row).collect();
     let rows: Vec<Option<Geocoded>> = geocoded.into_iter().map(|geocoded| geocoded.ok().flatten()).collect();
@@ -533,10 +529,8 @@ mod tests {
     fn options(columns: &[&str]) -> Options {
         Options {
             columns: columns.iter().map(|&column| column.to_owned()).collect(),
-            min_score: 0.5,
+            geocoding: Geocoding::default(),
             threads: 2,
-            postcode_fallback: false,
-            plain_number: false,
             result_columns: Vec::new(),
             filters: FilterColumns::default(),
             position: None,
