@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Two options for clients that need `/search`'s answers in a file: another limit, and unrounded scores. Without them, answers are byte-identical, and the index format is unchanged: no rebuild.
+
+### Added
+
+- **`limit` and `round_scores` on `/search/csv` and `/batch`, `--limit` and `--round-scores` on `addok-cli batch`.** `limit`, from 1 to 100, sets the results searched for each row, addok-csv's 3 by default. `round_scores=0` writes `result_score` and `result_score_next` as search gives them, where addok-csv rounds them to two decimals.
+  - **Why:** a client that compares the score with its own thresholds sees a rounded score pass a bar it does not reach: 0.746 is written 0.75. And the best result can depend on the limit, as in addok, which gathers its candidates by it. addok-server, for one, searches 2 results per row and writes scores unrounded: its clients could not get its answers from addok-rs.
+  - **What they change,** on 500,794 real address queries, scores under 0.90 oversampled: rounding puts 1.19% of the rows on the other side of a 0.60 or 0.75 threshold, always upwards; 2 results instead of 3 change the best result of 0.15% of the rows.
+  - **Exact:** with `limit=2`, `round_scores=0` and `min_score=0`, every one of the 500,794 rows answers the result, score and next score of `/search?limit=2&autocomplete=0`.
+  - **Decisions do not move:** `min_score`, the postcode fallback and the plain number still read the rounded score, so unrounded, only the scores written change.
+
 ## v0.17.0 — 2026-11-26
 
 Every house number of an index, exported as batch answers it. No change in answers, and the index format is v0.16.0's.

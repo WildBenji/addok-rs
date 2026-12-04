@@ -247,7 +247,7 @@ pub fn search_json<B: AsRef<[u8]>>(index: &Index<B>, params: &[(String, String)]
 
 /// Python's `int()` of a string: blanks around, a sign, digits that single
 /// underscores may group. Beyond an `i64`, the furthest one of its sign.
-fn python_int(value: &str) -> Option<i64> {
+pub(crate) fn python_int(value: &str) -> Option<i64> {
     let value = value.trim();
     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
     let grouped = digits.split('_').all(|group| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()));

@@ -11,6 +11,15 @@ use crate::search_csv::flag;
 /// addok-csv's `CSV_MIN_SCORE`.
 pub const MIN_SCORE: f64 = 0.5;
 
+/// The results addok-csv searches for each row.
+pub const LIMIT: usize = 3;
+
+/// A limit asked for, read as `/search` reads its own: an integer from 1
+/// to 100.
+pub fn limit(value: &str) -> Option<usize> {
+    crate::search_json::python_int(value).filter(|limit| (1..=100).contains(limit)).map(|limit| limit as usize)
+}
+
 /// The rounded score at which a house number is trusted, the postcode
 /// fallback's bar, measured on 648,328 real addresses on 2026-10-06, and
 /// the plain number's.
@@ -205,9 +214,9 @@ pub struct Geocoded {
     pub lat: Option<Number>,
     pub lon: Option<Number>,
     pub label: String,
-    /// Rounded to two decimals.
+    /// Rounded to two decimals, unless asked otherwise.
     pub score: f64,
-    /// The next result's score, rounded; none without one.
+    /// The next result's score, rounded likewise; none without one.
     pub score_next: Option<f64>,
     pub kind: String,
     pub id: String,
@@ -245,36 +254,62 @@ pub fn split_housenumber(housenumber: &str) -> [Option<String>; 3] {
     [some(num), some(complement), some(&short)]
 }
 
+/// How `geocode` searches each row and writes its answer: addok-csv's by
+/// default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Geocoding {
+    /// The rounded score a best result must exceed.
+    pub min_score: f64,
+    /// Whether to search again without a wrong postcode.
+    pub postcode_fallback: bool,
+    /// Whether to answer the plain number a street holds without the
+    /// typed suffix.
+    pub plain_number: bool,
+    /// The results searched for each row. The best one can change with it:
+    /// addok gathers its candidates by the limit.
+    pub limit: usize,
+    /// Whether the scores are written rounded to two decimals, as
+    /// addok-csv writes them. What is decided on a score, `min_score`, the
+    /// postcode fallback and the plain number, reads it rounded either
+    /// way: unrounded, only the scores written change.
+    pub round_scores: bool,
+}
+
+impl Default for Geocoding {
+    fn default() -> Self {
+        Geocoding { min_score: MIN_SCORE, postcode_fallback: false, plain_number: false, limit: LIMIT, round_scores: true }
+    }
+}
+
 /// addok-csv's `process_row`: the query's best result among the documents
 /// the filters hold, around the row's position if it has one, unless its
-/// rounded score is not above `min_score`. With `postcode_fallback` and
-/// `plain_number`, asked for, the departures from it.
+/// rounded score is not above `min_score`. With the postcode fallback, the
+/// plain number, another limit or unrounded scores, asked for, the
+/// departures from it.
 pub fn geocode<B: AsRef<[u8]>>(
     index: &Index<B>,
     query: &str,
     filters: &Filters,
     center: Option<Center>,
-    min_score: f64,
-    postcode_fallback: bool,
-    plain_number: bool,
+    geocoding: &Geocoding,
 ) -> Result<Option<Geocoded>, QueryTooLong> {
-    let options = Options { limit: 3, autocomplete: false, filters: filters.clone(), center };
+    let options = Options { limit: geocoding.limit, autocomplete: false, filters: filters.clone(), center };
     let mut found = search_with(index, query, &options)?;
-    if postcode_fallback && let Some(rescued) = self::postcode_fallback(index, query, &options, &found)? {
+    if geocoding.postcode_fallback && let Some(rescued) = postcode_fallback(index, query, &options, &found)? {
         found = rescued;
     }
     // After the postcode fallback, whose rescue is a house number: the
     // plain number never keeps it from searching again. Only on a street
     // trusted as one: below the bar, it is mostly the wrong street.
-    if plain_number
+    if geocoding.plain_number
         && let Some(best) = found.first()
         && round(best.score) >= CONFIDENT_SCORE
         && let Some(plain) = addok_core::search::plain_number(index, query, filters, best)?
     {
         found[0] = plain;
     }
-    let best = found.first().filter(|best| round(best.score) > min_score);
-    Ok(best.map(|best| geocoded(best, found.get(1))))
+    let best = found.first().filter(|best| round(best.score) > geocoding.min_score);
+    Ok(best.map(|best| geocoded(best, found.get(1), geocoding.round_scores)))
 }
 
 /// The postcode fallback: when `found` holds no confident house
@@ -450,11 +485,12 @@ fn words(text: &str) -> Vec<String> {
     folded.split(' ').filter(|w| !w.is_empty()).map(word).collect()
 }
 
-fn geocoded(best: &Found, next: Option<&Found>) -> Geocoded {
+fn geocoded(best: &Found, next: Option<&Found>, round_scores: bool) -> Geocoded {
+    let score = |found: &Found| if round_scores { round(found.score) } else { found.score };
     Geocoded {
         label: best.label().to_owned(),
-        score: round(best.score),
-        score_next: next.map(|next| round(next.score)),
+        score: score(best),
+        score_next: next.map(score),
         ..answered(&best.document, best.housenumber.as_ref())
     }
 }
@@ -518,7 +554,7 @@ mod tests {
 
     /// addok-csv's search: three results, no filter, no position.
     fn three() -> Options {
-        Options { limit: 3, ..Options::default() }
+        Options { limit: LIMIT, ..Options::default() }
     }
 
     fn index(documents: Vec<Document>) -> Index<AlignedBytes> {
@@ -630,7 +666,9 @@ mod tests {
     fn answers_the_plain_number_only_when_asked() {
         let index = perpignan();
         let geocode = |query, plain_number| {
-            geocode(&index, query, &Filters::default(), None, MIN_SCORE, false, plain_number).unwrap().unwrap()
+            geocode(&index, query, &Filters::default(), None, &Geocoding { plain_number, ..Geocoding::default() })
+                .unwrap()
+                .unwrap()
         };
         let street = geocode("4 BIS RUE CLEMENT MAROT PERPIGNAN", false);
         assert_eq!((street.kind.as_str(), street.housenumber), ("street", None));
@@ -644,6 +682,35 @@ mod tests {
         // number.
         let weak = geocode("4 BIS RUE CLEMENT PERPIGNAN", true);
         assert_eq!((weak.kind.as_str(), weak.score), ("street", 0.61));
+    }
+
+    #[test]
+    fn writes_the_scores_unrounded_only_when_asked() {
+        let index = perpignan();
+        let query = "RUE MARCEL MAROT PERPIGNAN";
+        let geocode = |geocoding| geocode(&index, query, &Filters::default(), None, &geocoding).unwrap().unwrap();
+        let rounded = geocode(Geocoding::default());
+        let unrounded = geocode(Geocoding { round_scores: false, ..Geocoding::default() });
+        let found = search_with(&index, query, &three()).unwrap();
+        assert_eq!((unrounded.score, unrounded.score_next), (found[0].score, Some(found[1].score)));
+        assert_ne!(unrounded.score, rounded.score);
+        // The same answer, its scores aside.
+        assert_eq!((rounded.score, rounded.score_next), (round(unrounded.score), unrounded.score_next.map(round)));
+        assert_eq!(Geocoded { score: rounded.score, score_next: rounded.score_next, ..unrounded }, rounded);
+    }
+
+    #[test]
+    fn searches_as_many_results_as_asked() {
+        let index = perpignan();
+        let geocode = |limit| {
+            let geocoding = Geocoding { limit, ..Geocoding::default() };
+            geocode(&index, "RUE MARCEL MAROT PERPIGNAN", &Filters::default(), None, &geocoding).unwrap().unwrap()
+        };
+        let (one, three) = (geocode(1), geocode(LIMIT));
+        assert_eq!(one.id, three.id);
+        assert!(one.score_next.is_none() && three.score_next.is_some());
+        assert_eq!((limit("2"), limit(" 100 ")), (Some(2), Some(100)));
+        assert_eq!((limit("0"), limit("101"), limit("-1"), limit("two")), (None, None, None, None));
     }
 
     #[test]

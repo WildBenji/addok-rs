@@ -30,7 +30,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
 
 use crate::batch::{self, Format, Options, ReverseOptions};
-use crate::geocoded::{FilterColumns, MIN_SCORE, PositionColumns, Warning, nearest_radius};
+use crate::geocoded::{self, FilterColumns, Geocoding, LIMIT, MIN_SCORE, PositionColumns, Warning, nearest_radius};
 use crate::search_csv::{self, Error, Request, flag};
 use crate::search_json;
 
@@ -289,16 +289,22 @@ fn batch_options(request: &Request) -> Result<(Format, Format, Options), String>
         None => false,
         Some(value) => flag(value).ok_or(format!("invalid \"plain_number\": {value}"))?,
     };
+    let limit = match param("limit") {
+        None => LIMIT,
+        Some(value) => geocoded::limit(value).ok_or(format!("invalid \"limit\": {value}"))?,
+    };
+    let round_scores = match param("round_scores") {
+        None => true,
+        Some(value) => flag(value).ok_or(format!("invalid \"round_scores\": {value}"))?,
+    };
     let columns = request.params.get("columns").cloned().unwrap_or_default();
     let result_columns = request.params.get("result_columns").cloned().unwrap_or_default();
     let filters = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
     let position = PositionColumns::named(param("lat").map(String::as_str), param("lon").map(String::as_str))?;
     let options = Options {
         columns,
-        min_score,
+        geocoding: Geocoding { min_score, postcode_fallback, plain_number, limit, round_scores },
         threads: 1,
-        postcode_fallback,
-        plain_number,
         result_columns,
         filters,
         position,
@@ -460,9 +466,7 @@ mod tests {
     fn reads_batch_options() {
         let (input, output, options) = batch_options(&request("addresses.parquet", &[])).unwrap();
         assert_eq!((input, output), (Format::Parquet, Format::Parquet));
-        assert_eq!((options.min_score, options.threads), (MIN_SCORE, 1));
-        assert!(!options.postcode_fallback);
-        assert!(!options.plain_number);
+        assert_eq!((options.geocoding, options.threads), (Geocoding::default(), 1));
         assert!(options.columns.is_empty() && options.result_columns.is_empty());
         // The output follows the input, with its own delimiter.
         let (input, output, _) =
@@ -477,15 +481,17 @@ mod tests {
             ("min_score", "0.7"),
             ("postcode_fallback", "1"),
             ("plain_number", "on"),
+            ("limit", "2"),
+            ("round_scores", "0"),
             ("result_columns", "result_label"),
             ("result_columns", "result_num"),
         ];
         let (input, output, options) = batch_options(&request("chunk", &params)).unwrap();
         assert_eq!((input, output), (Format::Csv { delimiter: ';' }, Format::Parquet));
         assert_eq!(options.columns, ["ad3", "city"]);
-        assert_eq!(options.min_score, 0.7);
-        assert!(options.postcode_fallback);
-        assert!(options.plain_number);
+        let geocoding =
+            Geocoding { min_score: 0.7, postcode_fallback: true, plain_number: true, limit: 2, round_scores: false };
+        assert_eq!(options.geocoding, geocoding);
         assert_eq!(options.result_columns, ["result_label", "result_num"]);
         // Nothing names the format; delimiters are one character.
         assert!(batch_options(&request("addresses", &[])).is_err());
@@ -493,5 +499,7 @@ mod tests {
         assert!(batch_options(&request("a.csv", &[("min_score", "high")])).is_err());
         assert!(batch_options(&request("a.csv", &[("postcode_fallback", "maybe")])).is_err());
         assert!(batch_options(&request("a.csv", &[("plain_number", "maybe")])).is_err());
+        assert!(batch_options(&request("a.csv", &[("limit", "0")])).is_err());
+        assert!(batch_options(&request("a.csv", &[("round_scores", "maybe")])).is_err());
     }
 }

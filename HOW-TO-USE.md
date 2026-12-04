@@ -201,6 +201,8 @@ Le fichier de sortie reprend **toutes les lignes et toutes les colonnes** du fic
 | `--min-score X` | Score arrondi qu'un résultat doit dépasser pour être retenu | `0.5` |
 | `--postcode-fallback on` | Le [repli sur la commune](#code-postal-faux--le-repli-sur-la-commune) quand le code postal est faux | désactivé |
 | `--plain-number on` | Le [numéro sans complément](#numéro-sans-complément--plain_number) : `12` pour `12 BIS` quand la BAN n'a pas le 12 bis | désactivé |
+| `--limit N` | Nombre de résultats [cherchés pour chaque ligne](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit), de 1 à 100 | `3` |
+| `--round-scores off` | Écrit les [scores sans les arrondir](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit) | scores arrondis à deux décimales |
 | `--result-columns A,B` | Ajoute le [numéro découpé](#le-numéro-découpé--numéro-complément-forme-courte) : `result_num`, `result_num_complement`, `result_num_complement_short` | aucune |
 | `--filters F=COL,F=COL` | [Filtre](#filtrer-les-résultats) chaque ligne par la valeur de la colonne `COL`, pour chaque filtre `F` : `type`, `citycode` ou `postcode` | aucun |
 | `--lat COL --lon COL` | [Cherche chaque ligne autour du point](#chercher-autour-dun-point) que donnent ces deux colonnes | aucun point |
@@ -355,6 +357,8 @@ Les points d'entrée qui reçoivent un fichier reçoivent un formulaire `multipa
 | `min_score` | Score arrondi qu'un résultat doit dépasser | `0.5` |
 | `postcode_fallback` | `1` pour le [repli sur la commune](#code-postal-faux--le-repli-sur-la-commune) (`true`, `on` et `yes` valent aussi) | désactivé |
 | `plain_number` | `1` pour le [numéro sans complément](#numéro-sans-complément--plain_number) (`true`, `on` et `yes` valent aussi) | désactivé |
+| `limit` | Nombre de résultats [cherchés pour chaque ligne](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit), de 1 à 100 | `3` |
+| `round_scores` | `0` pour écrire les [scores sans les arrondir](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit) (`false`, `off` et `no` valent aussi) | scores arrondis à deux décimales |
 | `result_columns` | Une colonne de résultat en plus ; répéter le champ pour chacune : `result_num`, `result_num_complement`, `result_num_complement_short` ([numéro découpé](#le-numéro-découpé--numéro-complément-forme-courte)). Les autres noms sont ignorés | aucune |
 | `type`, `citycode`, `postcode` | Le nom d'une colonne dont la valeur [filtre](#filtrer-les-résultats) chaque ligne | aucun filtre |
 | `lat`, `lon` | Le nom des colonnes du [point autour duquel chercher](#chercher-autour-dun-point) chaque ligne | aucun point |
@@ -392,6 +396,8 @@ Les points d'entrée qui reçoivent un fichier reçoivent un formulaire `multipa
 | `with_bom` | `true` pour ajouter une marque d'ordre d'octets en tête de réponse | `false` |
 | `postcode_fallback` | `1` pour le [repli sur la commune](#code-postal-faux--le-repli-sur-la-commune) (propre à addok-rs) | désactivé |
 | `plain_number` | `1` pour le [numéro sans complément](#numéro-sans-complément--plain_number) (propre à addok-rs) | désactivé |
+| `limit` | Nombre de résultats [cherchés pour chaque ligne](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit), de 1 à 100 (propre à addok-rs) | `3`, comme addok-csv |
+| `round_scores` | `0` pour écrire les [scores sans les arrondir](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit) (propre à addok-rs) | scores arrondis à deux décimales, comme addok-csv |
 | `result_columns` | Comme dans `/batch` : seuls `result_num`, `result_num_complement` et `result_num_complement_short` ajoutent une colonne, après les 16 d'addok-csv (propre à addok-rs). Les autres noms ne changent rien, comme dans addok-csv | aucune |
 | `type`, `citycode`, `postcode` | Le nom d'une colonne dont la valeur [filtre](#filtrer-les-résultats) chaque ligne, comme dans addok-csv | aucun filtre |
 | `lat`, `lon` | Le nom des colonnes du [point autour duquel chercher](#chercher-autour-dun-point) chaque ligne, comme dans addok-csv | aucun point |
@@ -668,6 +674,7 @@ En CSV, toutes ces valeurs sont du texte et une valeur absente est une cellule v
 
 - **Le score mesure la ressemblance** entre la requête et le libellé trouvé, pour l'essentiel, pondérée par l'importance de la voie ou de la commune. C'est l'échelle de scores d'addok, inchangée.
 - **Une ligne n'a de résultat que si son meilleur score, arrondi à deux décimales, dépasse strictement `min_score`** (0,5 par défaut). Sinon, toutes ses colonnes de résultat restent vides (`null` en Parquet).
+- **Les scores écrits sont arrondis à deux décimales,** comme chez addok-csv, sauf [sur demande](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit).
 - **Un écart faible entre `result_score` et `result_score_next`** signale une ambiguïté : deux adresses ressemblent presque autant à la requête.
 - **Le seuil de confiance au-delà duquel accepter un résultat** dépend de l'usage, et se calibre sur un échantillon vérifié de ses propres données. Un seuil réglé sur l'image `etalab/addok` est à recalibrer (voir [Passer d'addok à addok-rs](#11-passer-daddok-à-addok-rs)).
 
@@ -766,6 +773,19 @@ Sur demande, un numéro dont la BAN n'a pas le complément rend le numéro simpl
 - **Ce qui ne change pas :** le score reste celui de la voie, si bien qu'aucune ligne ne passe un seuil grâce à lui. Le classement ne change pas non plus.
 - **Ce qu'il apporte :** sur 7,68 millions d'adresses réelles, 40 131 réponses qui n'avaient que la voie reçoivent un numéro, dont au moins 89 % sur la voie, au numéro et au code postal saisis.
 
+### Scores non arrondis et nombre de résultats : `round_scores`, `limit`
+
+Sur demande, `/search/csv`, `/batch` et `addok-cli batch` rendent le meilleur résultat et les scores exactement comme `/search` avec `autocomplete=0`. C'est utile à un client qui compare le score à ses propres seuils, ou qui vient d'un autre serveur CSV qu'addok-csv : addok-server, par exemple, cherche 2 résultats par ligne et écrit les scores sans les arrondir.
+
+- **`round_scores=0`** écrit `result_score` et `result_score_next` tels que la recherche les donne (`0.7451234…`), au lieu de les arrondir à deux décimales. Arrondi, un score passe un seuil qu'il n'atteint pas : 0,746 devient 0,75.
+- **`limit=N`**, de 1 à 100, fixe le nombre de résultats cherchés pour chaque ligne : 3 par défaut, comme addok-csv. Le meilleur résultat peut en dépendre, comme dans addok, qui rassemble ses candidats d'après ce nombre. Avec `limit=1`, il n'y a pas de résultat suivant, et `result_score_next` vaut `0`.
+- **Pour les activer :** avec `/search/csv` ou `/batch`, ajoutez les champs `limit=2` et `round_scores=0` (`false`, `off` et `no` valent aussi). Avec `addok-cli batch`, passez `--limit 2 --round-scores off`. addok-csv ignore ces champs : on peut les envoyer aux deux moteurs.
+- **Ce qui ne change pas :** `min_score`, le repli sur la commune et le numéro sans complément décident toujours sur le score arrondi. Sans ces champs, la réponse reste celle d'addok-csv, à l'octet près.
+- **Ce que ça change,** sur un échantillon de 500 794 adresses réelles où les scores sous 0,90 sont surreprésentés :
+  - l'arrondi fait passer 1,19 % des lignes de l'autre côté d'un seuil à 0,60 ou à 0,75, toujours vers le haut ;
+  - passer de 3 à 2 résultats change le meilleur résultat de 0,15 % des lignes.
+- **Vérifié :** avec `limit=2`, `round_scores=0` et `min_score=0`, chacune des 500 794 lignes rend le même résultat, le même score et le même score suivant que `/search?limit=2&autocomplete=0`.
+
 ---
 
 ## 9. Mettre à jour la BAN
@@ -831,7 +851,7 @@ addok-rs est fait pour remplacer un addok qui géocode par lots avec `/search/cs
 
 1. **Construisez l'index** à partir de l'export NDJSON de la BAN ([section 3](#3-construire-lindex)). L'archive `addok.db` et `dump.rdb` d'addok ne sert pas.
 2. **Lancez le serveur** sur le port 7878, comme addok ([section 5](#5-faire-tourner-le-serveur--addok-cli-serve)).
-3. **Pointez le client vers addok-rs.** `/search/csv` accepte les mêmes paramètres et rend les mêmes colonnes, dans le même ordre et au même format. Seule `result_street`, toujours vide chez addok-csv, disparaît. `/search` et `/reverse` rendent le même JSON qu'addok, autocomplétion comprise, et `/reverse/csv` les mêmes colonnes.
+3. **Pointez le client vers addok-rs.** `/search/csv` accepte les mêmes paramètres et rend les mêmes colonnes, dans le même ordre et au même format. Seule `result_street`, toujours vide chez addok-csv, disparaît. `/search` et `/reverse` rendent le même JSON qu'addok, autocomplétion comprise, et `/reverse/csv` les mêmes colonnes. Un client d'addok-server plutôt que d'addok-csv ajoute les champs `limit=2` et `round_scores=0` pour retrouver ses résultats et ses scores ([détails](#scores-non-arrondis-et-nombre-de-résultats--round_scores-limit)) ; certaines de ses colonnes restent différentes, entre autres `result_name`, `result_street` et `result_status`.
 4. **Recalibrez votre seuil de confiance.** addok-rs suit addok 1.3.2. Si vous veniez de l'image `etalab/addok` (addok 1.0.3, de 2022), les scores bougent  : trois ans de corrections amont séparent les deux (66 types de voie reconnus au lieu d'environ 38, libellés des communes fusionnées, règles phonétiques réécrites). Mesurez le seuil sur un échantillon vérifié de vos propres données.
 5. **Vérifiez les paramètres.** `lat` et `lon` fonctionnent, mais une colonne absente ou une valeur illisible est refusée avec une erreur 400, là où addok-csv l'ignore ou échoue. Les filtres (`type`, `citycode`, `postcode`), eux, fonctionnent, alors qu'addok-csv 1.1.0 échouait dessus.
 6. **Retirez les contournements devenus inutiles :** le champ `delimiter` envoyé pour éviter un séparateur mal deviné, et le nettoyage des lignes trop longues fait pour ne pas perdre tout un fichier.
