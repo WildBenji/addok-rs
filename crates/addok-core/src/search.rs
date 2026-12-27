@@ -315,6 +315,11 @@ impl Token {
     }
 }
 
+/// The keys the index holds these tokens under.
+fn keys_of<'t>(tokens: impl IntoIterator<Item = &'t Token>) -> Vec<String> {
+    tokens.into_iter().map(|token| token.value.clone()).collect()
+}
+
 fn holds(tokens: &[Token], value: &str) -> bool {
     tokens.iter().any(|token| token.value == value)
 }
@@ -780,11 +785,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         if !self.only_commons() {
             return false;
         }
-        let mut keys: Vec<String> = self
-            .tokens
-            .iter()
-            .map(|token| token.value.clone())
-            .collect();
+        let mut keys = keys_of(&self.tokens);
         let geohash = self.geohash_key();
         if geohash {
             keys.push(GEOHASH_KEY.to_owned());
@@ -794,11 +795,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         }
         if self.bucket_dry() && keys.len() > 1 {
             self.tokens.sort_by_key(|token| token.frequency);
-            let mut keys: Vec<String> = self
-                .tokens
-                .iter()
-                .map(|token| token.value.clone())
-                .collect();
+            let mut keys = keys_of(&self.tokens);
             let first = self.tokens[0].frequency;
             let filter = self.filter.as_ref().map(|filter| filter.len());
             if first < INTERSECT_LIMIT {
@@ -892,11 +889,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         let Some(last) = self.last_token.clone() else {
             return;
         };
-        let keys: Vec<String> = tokens
-            .iter()
-            .filter(|token| !token.is_last)
-            .map(|token| token.value.clone())
-            .collect();
+        let keys = keys_of(tokens.iter().filter(|token| !token.is_last));
         let mut sets: Vec<&[TokenId]> = keys.iter().map(|key| index.pairs(key)).collect();
         sets.push(index.edge_ngram(&last.value));
         let candidates = postings::intersect_sets(&sets);
@@ -949,11 +942,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
                 self.meaningful.push(other);
             }
         }
-        self.keys = self
-            .meaningful
-            .iter()
-            .map(|token| token.value.clone())
-            .collect();
+        self.keys = keys_of(&self.meaningful);
         // Handed `helper.keys` itself, which keeps the filter key.
         let mut keys = std::mem::take(&mut self.keys);
         if self.bucket_empty() {
@@ -980,11 +969,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         for token in self.common.clone() {
             if !holds(&self.meaningful, &token.value) && self.bucket_overflow() {
                 self.meaningful.push(token);
-                self.keys = self
-                    .meaningful
-                    .iter()
-                    .map(|token| token.value.clone())
-                    .collect();
+                self.keys = keys_of(&self.meaningful);
                 let mut keys = std::mem::take(&mut self.keys);
                 self.new_bucket(&mut keys, 0);
                 self.keys = keys;
