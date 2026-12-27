@@ -162,7 +162,7 @@ ou, pour une section ajoutée :
 ban.addok: index without a GeohashCells section: written by an older addok-rs, or damaged; rebuild it with `addok-cli build`
 ```
 
-Il suffit de relancer `addok-cli build`. C'est le cas en passant d'une version antérieure à 0.11 (l'index y a gagné les cellules géographiques de la [recherche autour d'un point](#chercher-autour-dun-point) et du [géocodage inverse](#géocodage-inverse--addok-cli-reverse)), et en passant à cette version, qui donne à l'index l'[ancienne commune propre à chaque numéro](#lancienne-commune-propre-à-chaque-numéro----numbers).
+Il suffit de relancer `addok-cli build`. C'est le cas en passant d'une version antérieure à 0.11 (l'index y a gagné les cellules géographiques de la [recherche autour d'un point](#chercher-autour-dun-point) et du [géocodage inverse](#géocodage-inverse--addok-cli-reverse)), ou d'une version antérieure à 0.16 (l'index y a gagné l'[ancienne commune propre à chaque numéro](#lancienne-commune-propre-à-chaque-numéro----numbers)).
 
 ---
 

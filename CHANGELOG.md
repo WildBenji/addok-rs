@@ -18,7 +18,7 @@ A dependency past its advisory. No change in answers, and the index format is v0
 
 ### Security
 
-- **`parquet` and `arrow` 60.2.0,** past RUSTSEC-2026-0595 (CVE-2026-125651): `parquet` 60.1.0 wrote a column's Bloom filter in plaintext inside an encrypted Parquet file. addok-rs never encrypts the Parquet it writes, so its files were not exposed.
+- **`parquet` 60.2.0,** past RUSTSEC-2026-0595 (CVE-2026-125651): `parquet` 60.1.0 wrote a column's Bloom filter in plaintext inside an encrypted Parquet file. addok-rs never encrypts the Parquet it writes, so its files were not exposed.
 
 ## v0.16.0 — 2026-11-24
 

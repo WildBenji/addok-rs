@@ -285,7 +285,7 @@ addok-rs est un géocodeur **pour les adresses françaises de la BAN**, pensé p
 ```
 crates/
   addok-core/   le moteur, sans entrées-sorties : chaîne de texte, index, recherche, géocodage inverse
-  addok-cli/    la ligne de commande : build, serve, batch, reverse ; HTTP, CSV et Parquet
+  addok-cli/    la ligne de commande : build, serve, batch, reverse, export ; HTTP, CSV et Parquet
 ```
 
 - **`addok-core`** ne fait aucune entrée-sortie. Il porte la chaîne de traitement du texte d'addok, l'index (un fichier de sections lu sur place, sans désérialisation, cellules géographiques comprises), la recherche et le géocodage inverse.
