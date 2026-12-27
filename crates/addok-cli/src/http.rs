@@ -275,7 +275,7 @@ const WARNING: HeaderName = HeaderName::from_static("x-addok-warning");
 
 /// `/batch`'s formats and options, from its parameters.
 fn batch_options(request: &Request) -> Result<(Format, Format, Options), String> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let (input, output) = formats(request)?;
     let min_score = match param("min_score") {
         None => MIN_SCORE,
@@ -292,7 +292,7 @@ fn batch_options(request: &Request) -> Result<(Format, Format, Options), String>
     let columns = request.params.get("columns").cloned().unwrap_or_default();
     let result_columns = request.params.get("result_columns").cloned().unwrap_or_default();
     let filters = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
-    let position = PositionColumns::named(param("lat").map(String::as_str), param("lon").map(String::as_str))?;
+    let position = PositionColumns::named(param("lat"), param("lon"))?;
     let options = Options {
         columns,
         min_score,
@@ -308,7 +308,7 @@ fn batch_options(request: &Request) -> Result<(Format, Format, Options), String>
 
 /// `/reverse/batch`'s formats and options, from its parameters.
 fn reverse_batch_options(request: &Request) -> Result<(Format, Format, ReverseOptions), String> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last()).map(String::as_str);
+    let param = |name: &str| request.last(name);
     let (input, output) = formats(request)?;
     let options = ReverseOptions {
         position: PositionColumns::named(param("lat"), param("lon"))?,
@@ -322,7 +322,7 @@ fn reverse_batch_options(request: &Request) -> Result<(Format, Format, ReverseOp
 /// A table route's input and output formats, from its parameters: the
 /// file's extension unless named, the output the input's.
 fn formats(request: &Request) -> Result<(Format, Format), String> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let delimiter = |name: &str| match param(name) {
         None => Ok(batch::DELIMITER),
         Some(value) => {

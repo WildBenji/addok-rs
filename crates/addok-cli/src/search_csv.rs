@@ -41,6 +41,13 @@ pub struct Request {
     pub params: HashMap<String, Vec<String>>,
 }
 
+impl Request {
+    /// A parameter given once: its last value.
+    pub fn last(&self, name: &str) -> Option<&str> {
+        self.params.get(name)?.last().map(String::as_str)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Response {
     pub body: Vec<u8>,
@@ -89,7 +96,7 @@ pub fn param_flag(value: &str) -> Option<bool> {
 /// What addok-csv answers to the request.
 pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result<Response, Error> {
     let bad = |title: String| Err(Error::BadRequest(title));
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let (encoding, with_signature, content) = decode(request)?;
     let dialect = dialect(&content, param("delimiter"), param("quote"))?;
     let min_score = match param("min_score") {
@@ -115,7 +122,7 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
 
     let (dialect, fieldnames, records, columns) = table(request, &content, dialect);
     let filter_columns = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
-    let position_columns = match PositionColumns::named(param("lat").map(String::as_str), param("lon").map(String::as_str)) {
+    let position_columns = match PositionColumns::named(param("lat"), param("lon")) {
         Ok(position_columns) => position_columns,
         Err(title) => return bad(title),
     };
@@ -185,12 +192,12 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
 /// leaves it. A latitude python-geohash refuses is refused, naming its
 /// row, where addok-csv fails the whole request.
 pub fn reverse_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result<Response, Error> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let (encoding, with_signature, content) = decode(request)?;
     let dialect = dialect(&content, param("delimiter"), param("quote"))?;
     let with_bom = with_bom(request)?;
     // Not addok-csv's: the nearest addresses within a radius, asked for.
-    let nearest = nearest_radius(|name| param(name).map(String::as_str)).map_err(Error::BadRequest)?;
+    let nearest = nearest_radius(param).map_err(Error::BadRequest)?;
     let (dialect, fieldnames, records, columns) = table(request, &content, dialect);
     let filter_columns = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
     check_columns(&fieldnames, columns.iter().chain(filter_columns.columns()))?;
@@ -256,7 +263,7 @@ fn reverse_cells(found: &Found) -> Vec<String> {
 /// RFC 4180's.
 fn decode(request: &Request) -> Result<(&str, bool, String), Error> {
     let bad = |title: String| Err(Error::BadRequest(title));
-    let encoding = request.params.get("encoding").and_then(|values| values.last()).map_or("utf-8-sig", String::as_str);
+    let encoding = request.last("encoding").unwrap_or("utf-8-sig");
     let with_signature = match encoding.to_lowercase().replace('-', "_").as_str() {
         "utf_8" | "utf8" | "u8" | "utf" => false,
         "utf_8_sig" | "utf8_sig" => true,
@@ -278,7 +285,7 @@ fn decode(request: &Request) -> Result<(&str, bool, String), Error> {
 
 /// `with_bom`, as falcon reads it for addok-csv.
 fn with_bom(request: &Request) -> Result<bool, Error> {
-    match request.params.get("with_bom").and_then(|values| values.last()).map(|value| param_flag(value).ok_or(value)) {
+    match request.last("with_bom").map(|value| param_flag(value).ok_or(value)) {
         None => Ok(false),
         Some(Ok(on)) => Ok(on),
         Some(Err(value)) => Err(Error::BadRequest(format!("Invalid parameter \"with_bom\": {value}"))),
@@ -290,7 +297,7 @@ fn with_bom(request: &Request) -> Result<bool, Error> {
 /// for, all of them if none.
 fn table(request: &Request, content: &str, dialect: Dialect) -> (Dialect, Vec<String>, Vec<Vec<String>>, Vec<String>) {
     let requested = request.params.get("columns").filter(|columns| !columns.is_empty());
-    let quote = request.params.get("quote").and_then(|values| values.last()).and_then(|quote| quote.chars().next());
+    let quote = request.last("quote").and_then(|quote| quote.chars().next());
     let (dialect, records) = read(content, dialect, requested, quote);
     let mut records = records.into_iter();
     let fieldnames = records.next().unwrap_or_default();
@@ -332,7 +339,7 @@ fn response(request: &Request, encoding: &str, with_signature: bool, out: String
 /// addok-csv's `compute_dialect`: Python's sniffed dialect, or the Unix
 /// one, quotes doubled, with the request's delimiter and quote; a one-column
 /// file gets a delimiter the file does not hold.
-fn dialect(content: &str, delimiter: Option<&String>, quote: Option<&String>) -> Result<Dialect, Error> {
+fn dialect(content: &str, delimiter: Option<&str>, quote: Option<&str>) -> Result<Dialect, Error> {
     let mut dialect = pycsv::sniff(content).unwrap_or_else(Dialect::unix);
     let one = |name: &str, value: &str| {
         let mut chars = value.chars();
