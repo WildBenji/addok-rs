@@ -30,7 +30,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
 
 use crate::batch::{self, Format, Options, ReverseOptions};
-use crate::geocoded::{FilterColumns, MIN_SCORE, PositionColumns, Warning, nearest_radius};
+use crate::geocoded::{FilterColumns, MIN_SCORE, PositionColumns, Settings, Warning, nearest_radius};
 use crate::search_csv::{self, Error, Request, flag};
 use crate::search_json;
 
@@ -295,10 +295,8 @@ fn batch_options(request: &Request) -> Result<(Format, Format, Options), String>
     let position = PositionColumns::named(param("lat"), param("lon"))?;
     let options = Options {
         columns,
-        min_score,
+        settings: Settings { min_score, postcode_fallback, plain_number },
         threads: 1,
-        postcode_fallback,
-        plain_number,
         result_columns,
         filters,
         position,
@@ -460,9 +458,9 @@ mod tests {
     fn reads_batch_options() {
         let (input, output, options) = batch_options(&request("addresses.parquet", &[])).unwrap();
         assert_eq!((input, output), (Format::Parquet, Format::Parquet));
-        assert_eq!((options.min_score, options.threads), (MIN_SCORE, 1));
-        assert!(!options.postcode_fallback);
-        assert!(!options.plain_number);
+        assert_eq!((options.settings.min_score, options.threads), (MIN_SCORE, 1));
+        assert!(!options.settings.postcode_fallback);
+        assert!(!options.settings.plain_number);
         assert!(options.columns.is_empty() && options.result_columns.is_empty());
         // The output follows the input, with its own delimiter.
         let (input, output, _) =
@@ -485,9 +483,9 @@ mod tests {
         let (input, output, options) = batch_options(&request("chunk", &params)).unwrap();
         assert_eq!((input, output), (Format::Csv { delimiter: ';' }, Format::Parquet));
         assert_eq!(options.columns, ["ad3", "city"]);
-        assert_eq!(options.min_score, 0.7);
-        assert!(options.postcode_fallback);
-        assert!(options.plain_number);
+        assert_eq!(options.settings.min_score, 0.7);
+        assert!(options.settings.postcode_fallback);
+        assert!(options.settings.plain_number);
         assert_eq!(options.result_columns, ["result_label", "result_num"]);
         assert_eq!(options.filters.postcode, ["code postal", "cp"]);
         // Nothing names the format; delimiters are one character.

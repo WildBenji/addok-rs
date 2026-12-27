@@ -108,7 +108,7 @@ fn schema() -> Arc<Schema> {
 mod tests {
     use super::*;
     use crate::batch::{Format, Options, geocode_table, read};
-    use crate::geocoded::{FilterColumns, MIN_SCORE};
+    use crate::geocoded::{FilterColumns, Settings};
     use addok_core::index::{AlignedBytes, NumberTable, write_with_number_fields};
 
     #[test]
@@ -132,10 +132,8 @@ mod tests {
         let table = read(csv.into(), Format::Csv { delimiter: ';' }).unwrap();
         let options = Options {
             columns: Vec::new(),
-            min_score: MIN_SCORE,
+            settings: Settings::default(),
             threads: 1,
-            postcode_fallback: false,
-            plain_number: false,
             result_columns: SPLIT_COLUMNS.map(str::to_owned).to_vec(),
             filters: FilterColumns::default(),
             position: None,

@@ -3,7 +3,7 @@
 
 use addok_core::document::{Document, HouseNumber, Number, Text};
 use addok_core::index::Index;
-use addok_core::search::{Center, Filters, Found, Options, search, search_with};
+use addok_core::search::{Center, Filters, Found, Options, plain_number, search, search_with};
 use addok_core::text::{QUERY_MAX_LENGTH, QueryTooLong, fold, is_street_type, short_ordinal};
 
 use crate::search_csv::flag;
@@ -245,6 +245,25 @@ pub fn split_housenumber(housenumber: &str) -> [Option<String>; 3] {
     [some(num), some(complement), some(&short)]
 }
 
+/// What a client chooses of `geocode`'s answers.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    /// The rounded score a best result must exceed.
+    pub min_score: f64,
+    /// Whether to search again without a wrong postcode.
+    pub postcode_fallback: bool,
+    /// Whether to answer the plain number a street holds without the
+    /// typed suffix.
+    pub plain_number: bool,
+}
+
+/// addok-csv's.
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { min_score: MIN_SCORE, postcode_fallback: false, plain_number: false }
+    }
+}
+
 /// addok-csv's `process_row`: the query's best result among the documents
 /// the filters hold, around the row's position if it has one, unless its
 /// rounded score is not above `min_score`. With `postcode_fallback` and
@@ -254,26 +273,24 @@ pub fn geocode<B: AsRef<[u8]>>(
     query: &str,
     filters: &Filters,
     center: Option<Center>,
-    min_score: f64,
-    postcode_fallback: bool,
-    plain_number: bool,
+    settings: Settings,
 ) -> Result<Option<Geocoded>, QueryTooLong> {
     let options = Options { limit: 3, autocomplete: false, filters: filters.clone(), center };
     let mut found = search_with(index, query, &options)?;
-    if postcode_fallback && let Some(rescued) = self::postcode_fallback(index, query, &options, &found)? {
+    if settings.postcode_fallback && let Some(rescued) = postcode_fallback(index, query, &options, &found)? {
         found = rescued;
     }
     // After the postcode fallback, whose rescue is a house number: the
     // plain number never keeps it from searching again. Only on a street
     // trusted as one: below the bar, it is mostly the wrong street.
-    if plain_number
+    if settings.plain_number
         && let Some(best) = found.first()
         && round(best.score) >= CONFIDENT_SCORE
-        && let Some(plain) = addok_core::search::plain_number(index, query, filters, best)?
+        && let Some(plain) = plain_number(index, query, filters, best)?
     {
         found[0] = plain;
     }
-    let best = found.first().filter(|best| round(best.score) > min_score);
+    let best = found.first().filter(|best| round(best.score) > settings.min_score);
     Ok(best.map(|best| geocoded(best, found.get(1))))
 }
 
@@ -639,7 +656,8 @@ mod tests {
     fn answers_the_plain_number_only_when_asked() {
         let index = perpignan();
         let geocode = |query, plain_number| {
-            geocode(&index, query, &Filters::default(), None, MIN_SCORE, false, plain_number).unwrap().unwrap()
+            let settings = Settings { plain_number, ..Settings::default() };
+            geocode(&index, query, &Filters::default(), None, settings).unwrap().unwrap()
         };
         let street = geocode("4 BIS RUE CLEMENT MAROT PERPIGNAN", false);
         assert_eq!((street.kind.as_str(), street.housenumber), ("street", None));

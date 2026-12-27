@@ -26,8 +26,8 @@ use addok_core::index::Index;
 use crate::batch::{RESULTS, REVERSE_RESULTS};
 use crate::geocoded::{coordinate as read_coordinate, nearest_radius};
 use crate::geocoded::{
-    FilterColumns, Geocoded, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Warning, geocode, reversed,
-    split_housenumber,
+    FilterColumns, Geocoded, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Settings, Warning, geocode,
+    reversed, split_housenumber,
 };
 use crate::pycsv::{self, Dialect};
 
@@ -119,6 +119,7 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
         Some(Ok(on)) => on,
         Some(Err(value)) => return bad(format!("Invalid parameter \"plain_number\": {value}")),
     };
+    let settings = Settings { min_score, postcode_fallback, plain_number };
 
     let (dialect, fieldnames, records, columns) = table(request, &content, dialect);
     let filter_columns = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
@@ -160,7 +161,7 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
             Some(Ok(center)) => center,
             Some(Err(title)) => return bad(format!("{title}, row {}", i + 1)),
         };
-        let geocoded = geocode(index, &query, &filters, center, min_score, postcode_fallback, plain_number).unwrap_or_else(|_| {
+        let geocoded = geocode(index, &query, &filters, center, settings).unwrap_or_else(|_| {
             too_long.push(i + 1);
             None
         });
