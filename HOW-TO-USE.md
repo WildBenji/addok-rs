@@ -729,7 +729,7 @@ Le géocodage inverse d'addok ne cherche qu'aux alentours immédiats de la posit
 | Au hasard en France métropolitaine (cadre englobant, mer comprise) | 32,2 % | 4,9 % (47 m plus loin) | 58,7 % |
 
 - **Là où addok trouve l'adresse la plus proche, `nearest` rend la même réponse.** Il n'en change que là où addok se trompe ou ne répond rien. Sur 300 positions, ses réponses ont été vérifiées contre toutes les 28,5 millions de positions de la BAN.
-- **Le coût vient du vide.** Près d'une adresse, `nearest` répond aussi vite que la recherche d'addok ; loin de toute adresse, il explore tout le rayon : environ 0,5 ms par position sans adresse à moins de 5 km, 2 ms pour 10 km.
+- **Le coût vient du vide.** Près d'une adresse, `nearest` répond aussi vite que la recherche d'addok ; loin de toute adresse, il explore tout le rayon : environ 0,5 ms par position sans adresse à moins de 5 km, 2 ms pour 10 km. Au-delà de 80° de latitude, nord ou sud, où la BAN n'a aucune adresse, il ne répond rien.
 
 ### Code postal faux : le repli sur la commune
 
