@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::document::{Document, HouseNumber, Number, TextRef};
 use crate::geohash;
-use crate::index::{Index, TokenId, housenumber_token};
+use crate::index::{IMPORTANCE_WEIGHT, Index, TokenId, housenumber_token};
 use crate::postings::{self, DocId, PostingList};
 use crate::text::{self, QueryTooLong};
 
@@ -26,7 +26,6 @@ const COMMON_THRESHOLD: usize = 10_000;
 const INTERSECT_LIMIT: usize = 100_000;
 const MATCH_THRESHOLD: f64 = 0.9;
 const MIN_SCORE: f64 = 0.1;
-const IMPORTANCE_WEIGHT: f64 = 0.1;
 /// `Search.MAX_MEANINGFUL`.
 const MAX_MEANINGFUL: usize = 10;
 /// How many of a common token's documents the `manual_scan` script looks

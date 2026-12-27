@@ -67,7 +67,7 @@ pub fn housenumber_token(number: &str) -> String {
 /// addok's `DEFAULT_BOOST`.
 const DEFAULT_BOOST: f64 = 1.0;
 /// addok's `IMPORTANCE_WEIGHT`.
-const IMPORTANCE_WEIGHT: f64 = 0.1;
+pub(crate) const IMPORTANCE_WEIGHT: f64 = 0.1;
 
 /// addok's `float(doc.get("importance", 0.0))`.
 fn importance(doc: &Document) -> f64 {
