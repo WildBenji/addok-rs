@@ -15,7 +15,3 @@ deunicode = "1.6.2"
 fancy-regex = "0.19.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
-
-[dev-dependencies]
-flate2 = "1.1.10"
-serde_json = { version = "1.0.151", features = ["float_roundtrip", "preserve_order"] }
