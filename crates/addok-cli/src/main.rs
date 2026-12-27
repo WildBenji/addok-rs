@@ -10,7 +10,7 @@
 //! ```
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -230,7 +230,7 @@ fn batch_file(index: &str, input: &str, output: &str, options: &[&str]) -> Resul
         eprintln!("{input}: warning: {warning}");
     }
     let bytes = batch::write(&geocoded, output_format).map_err(|e| format!("{output}: {e}"))?;
-    std::fs::write(output, bytes).map_err(|e| format!("{output}: {e}"))?;
+    replace(output, |mut out| out.write_all(&bytes).map_err(|e| e.to_string()))?;
     let elapsed = start.elapsed().as_secs_f64();
     println!(
         "{output}: {} rows geocoded in {elapsed:.1} s, {:.0} rows/s",
@@ -281,7 +281,7 @@ fn reverse_file(index: &str, input: &str, output: &str, options: &[&str]) -> Res
     };
     let found = batch::reverse_table(&index, &table, &options).map_err(|e| format!("{input}: {e}"))?;
     let bytes = batch::write(&found, output_format).map_err(|e| format!("{output}: {e}"))?;
-    std::fs::write(output, bytes).map_err(|e| format!("{output}: {e}"))?;
+    replace(output, |mut out| out.write_all(&bytes).map_err(|e| e.to_string()))?;
     let elapsed = start.elapsed().as_secs_f64();
     println!(
         "{output}: {} rows in {elapsed:.1} s, {:.0} rows/s",
@@ -299,20 +299,33 @@ fn export(index: &str, output: &str) -> Result<(), String> {
     }
     let index = open(index)?;
     let start = Instant::now();
-    // Written apart, synced, then renamed, as build writes the index: an
-    // export takes a minute, and one cut short leaves the last one whole.
-    let partial = format!("{output}.partial");
-    let out = File::create(&partial).map_err(|e| format!("{partial}: {e}"))?;
-    let rows = addok_cli::export::export(&index, BufWriter::new(&out))
-        .map_err(|e| e.to_string())
-        .and_then(|rows| out.sync_all().map(|()| rows).map_err(|e| e.to_string()))
-        .and_then(|rows| std::fs::rename(&partial, output).map(|()| rows).map_err(|e| e.to_string()))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&partial);
-            format!("{output}: {e}")
-        })?;
+    let rows = replace(output, |out| {
+        addok_cli::export::export(&index, BufWriter::new(out)).map_err(|e| e.to_string())
+    })?;
     println!("{output}: {rows} house numbers in {:.1} s", start.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// Writes a file apart, synced, then renamed over the output, as build
+/// writes the index: a write cut short leaves the last output whole. An
+/// output that is no file, as `/dev/stdout`, is written in place.
+fn replace<T>(output: &str, write: impl FnOnce(&File) -> Result<T, String>) -> Result<T, String> {
+    let named = |e: String| format!("{output}: {e}");
+    if std::fs::metadata(output).is_ok_and(|output| !output.is_file()) {
+        let out = File::create(output).map_err(|e| named(e.to_string()))?;
+        return write(&out).map_err(named);
+    }
+    let partial = format!("{output}.partial");
+    let out = File::create(&partial).map_err(|e| format!("{partial}: {e}"))?;
+    let written = write(&out).and_then(|written| {
+        out.sync_all().map_err(|e| e.to_string())?;
+        std::fs::rename(&partial, output).map_err(|e| e.to_string())?;
+        Ok(written)
+    });
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&partial);
+        named(e)
+    })
 }
 
 /// A file's format: the one named, or its extension's.
@@ -387,6 +400,25 @@ fn open(path: &str) -> Result<Index<Mmap>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_write_leaves_the_last_output_whole() {
+        let output = std::env::temp_dir().join(format!("addok-cli-{}.csv", std::process::id()));
+        let output = output.to_str().unwrap();
+        let partial = format!("{output}.partial");
+        let write = |content: &'static [u8]| move |mut out: &File| out.write_all(content).map_err(|e| e.to_string());
+        replace(output, write(b"first")).unwrap();
+        let failed = replace(output, |out| write(b"cut")(out).and(Err::<(), _>("disk full".to_owned())));
+        assert_eq!(failed, Err(format!("{output}: disk full")));
+        assert_eq!(std::fs::read(output).unwrap(), b"first");
+        assert!(!std::path::Path::new(&partial).exists());
+        replace(output, write(b"second")).unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), b"second");
+        assert!(!std::path::Path::new(&partial).exists());
+        std::fs::remove_file(output).unwrap();
+        // No file: nothing to leave whole.
+        replace("/dev/null", write(b"away")).unwrap();
+    }
 
     #[test]
     fn takes_from_one_core_to_those_available() {
