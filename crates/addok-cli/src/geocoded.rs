@@ -39,12 +39,12 @@ pub struct FilterColumns {
 }
 
 impl FilterColumns {
-    /// The filters' columns by name, as addok's HTTP layer reads a filter's
-    /// values: each given value split on spaces.
+    /// The filters' columns by name: each given value names one column, whose
+    /// name may hold spaces; an empty value names none.
     pub fn named<'a>(named: impl Fn(&str) -> Option<&'a [String]>) -> Self {
         let columns = |name: &str| {
             let values = named(name).unwrap_or_default().iter();
-            values.flat_map(|value| value.split(' ')).filter(|column| !column.is_empty()).map(str::to_owned).collect()
+            values.filter(|column| !column.is_empty()).cloned().collect()
         };
         FilterColumns {
             kind: columns("type"),
@@ -543,6 +543,14 @@ mod tests {
         assert!(read(&[("nearest", "1"), ("radius", "far")]).is_err());
         assert!(read(&[("nearest", "maybe")]).is_err());
         assert_eq!(read(&[("radius", "300")]), Err("\"radius\" goes with \"nearest\"".into()));
+    }
+
+    #[test]
+    fn a_filter_column_s_name_may_hold_spaces() {
+        let postcode = ["code postal", "", "cp"].map(str::to_owned);
+        let named = FilterColumns::named(|name| (name == "postcode").then_some(&postcode[..]));
+        let postcode = vec!["code postal".to_owned(), "cp".to_owned()];
+        assert_eq!(named, FilterColumns { postcode, ..FilterColumns::default() });
     }
 
     #[test]

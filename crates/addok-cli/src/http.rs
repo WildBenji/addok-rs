@@ -479,6 +479,8 @@ mod tests {
             ("plain_number", "on"),
             ("result_columns", "result_label"),
             ("result_columns", "result_num"),
+            ("postcode", "code postal"),
+            ("postcode", "cp"),
         ];
         let (input, output, options) = batch_options(&request("chunk", &params)).unwrap();
         assert_eq!((input, output), (Format::Csv { delimiter: ';' }, Format::Parquet));
@@ -487,6 +489,7 @@ mod tests {
         assert!(options.postcode_fallback);
         assert!(options.plain_number);
         assert_eq!(options.result_columns, ["result_label", "result_num"]);
+        assert_eq!(options.filters.postcode, ["code postal", "cp"]);
         // Nothing names the format; delimiters are one character.
         assert!(batch_options(&request("addresses", &[])).is_err());
         assert!(batch_options(&request("a.csv", &[("input_delimiter", ";;")])).is_err());
