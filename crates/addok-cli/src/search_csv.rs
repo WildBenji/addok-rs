@@ -23,7 +23,7 @@ use addok_core::reverse::{reverse, reverse_nearest};
 use addok_core::search::{Center, Found};
 use addok_core::index::Index;
 
-use crate::batch::REVERSE_RESULTS;
+use crate::batch::{RESULTS, REVERSE_RESULTS};
 use crate::geocoded::{coordinate as read_coordinate, nearest_radius};
 use crate::geocoded::{
     FilterColumns, Geocoded, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Warning, geocode, reversed,
@@ -65,29 +65,6 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-/// addok-csv's `CSV_HEADERS`, then its `CSV_EXTRA_FIELDS`: addok's `FIELDS`
-/// but house numbers, then the BAN's `EXTRA_FIELDS`;
-/// but `result_street`, which addok-csv writes empty, no BAN document having
-/// a street.
-const RESULT_HEADERS: [&str; 16] = [
-    "latitude",
-    "longitude",
-    "result_label",
-    "result_score",
-    "result_score_next",
-    "result_type",
-    "result_id",
-    "result_housenumber",
-    "result_name",
-    "result_postcode",
-    "result_city",
-    "result_context",
-    "result_citycode",
-    "result_oldcitycode",
-    "result_oldcity",
-    "result_district",
-];
 
 /// A switch's value by falcon's true and false strings; none if it is
 /// neither. A blank value is none here, where falcon reads it as true: see
@@ -152,7 +129,11 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
         .filter(|column| named.is_some_and(|names| names.iter().any(|name| name == column)))
         .collect();
     let mut headers = fieldnames.clone();
-    let new = RESULT_HEADERS.iter().chain(&split).filter(|&&header| !fieldnames.iter().any(|name| name == header));
+    // addok-csv's `CSV_HEADERS`, then its `CSV_EXTRA_FIELDS`: addok's `FIELDS`
+    // but house numbers, then the BAN's `EXTRA_FIELDS`; but `result_street`,
+    // which addok-csv writes empty, no BAN document having a street.
+    let results = RESULTS.map(|(name, _)| name);
+    let new = results.iter().chain(&split).filter(|&&header| !fieldnames.iter().any(|name| name == header));
     headers.extend(new.map(|&header| header.to_owned()));
 
     let mut out = String::new();
@@ -179,7 +160,7 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
         let parts = geocoded.as_ref().map(|found| found.housenumber.as_deref().map(split_housenumber).unwrap_or_default());
         let result = geocoded.map(cells);
         let cells = headers.iter().map(|header| {
-            let computed = RESULT_HEADERS.iter().position(|known| known == header);
+            let computed = results.iter().position(|known| known == header);
             let part = SPLIT_COLUMNS.iter().position(|known| known == header).filter(|_| split.contains(&header.as_str()));
             match (&result, computed, &parts, part) {
                 (Some(result), Some(i), _, _) => result[i].as_str(),
@@ -416,7 +397,7 @@ fn read(
     fixed.unwrap_or((dialect, records))
 }
 
-/// The values a row takes for `RESULT_HEADERS`, as addok-csv writes them.
+/// The values a row takes for `RESULTS`, as addok-csv writes them.
 fn cells(geocoded: Geocoded) -> [String; 16] {
     let number = |number: Option<Number>| number.as_ref().map_or(String::new(), python_number);
     [
@@ -606,6 +587,28 @@ mod tests {
         assert_eq!(answer(Some("off")), Ok(false));
         assert_eq!(answer(None), Ok(false));
         assert!(answer(Some("maybe")).is_err());
+    }
+
+    #[test]
+    fn writes_each_result_column() {
+        use addok_core::document::Document;
+        use addok_core::index::{AlignedBytes, write};
+        // Every field its own value, so that none passes for another.
+        let line = r#"{"id":"75101_8635","banId":null,"name":"Rue Saint-Honoré","postcode":"75001","citycode":["75101","75056"],"oldcitycode":"75999","lon":2.3377,"lat":48.8629,"x":0,"y":0,"city":["Paris"],"oldcity":"Lutèce","district":"Paris 1er Arrondissement","context":"75, Paris, Île-de-France","type":"street","importance":0.8,"housenumbers":{"7C":{"id":"75101_8635_00007_c","banId":null,"x":0,"y":0,"lon":2.3441,"lat":48.8604}}}"#;
+        let mut bytes = AlignedBytes::default();
+        write([Document::from_ndjson(line).unwrap()], &mut bytes).unwrap();
+        let index = Index::open(bytes).unwrap();
+        let params = HashMap::from([("encoding".to_owned(), vec!["utf-8".to_owned()])]);
+        let csv = "q;n\n7 c rue saint honore 75001 paris;1\nzzz;2\n";
+        let request = Request { data: csv.into(), filename: "a.csv".into(), params };
+        let expected = "q;n;latitude;longitude;result_label;result_score;result_score_next;result_type;result_id;\
+            result_housenumber;result_name;result_postcode;result_city;result_context;result_citycode;\
+            result_oldcitycode;result_oldcity;result_district\r\n\
+            7 c rue saint honore 75001 paris;1;48.8604;2.3441;7C Rue Saint-Honoré 75001 Paris;0.85;0;housenumber;\
+            75101_8635_00007_c;7C;Rue Saint-Honoré;75001;Paris;75, Paris, Île-de-France;75101;75999;Lutèce;\
+            Paris 1er Arrondissement\r\n\
+            zzz;2;;;;;;;;;;;;;;;;\r\n";
+        assert_eq!(String::from_utf8(search_csv(&index, &request).unwrap().body).unwrap(), expected);
     }
 
     #[test]
