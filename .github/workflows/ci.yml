@@ -1,11 +1,12 @@
-# Tests and lints every branch pushed. docker.yml tests again, in the image,
-# but only once a version is tagged.
+# Tests and lints every branch pushed and every pull request. docker.yml
+# tests again, in the image, but only once a version is tagged.
 
 name: ci
 
 on:
   push:
     branches: ["**"]
+  pull_request:
 
 permissions:
   contents: read
