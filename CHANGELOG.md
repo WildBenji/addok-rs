@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+Faster geocoding, a request that could hold a core for good, and output files that survive a failed write. The index format is v0.16.0's: no rebuild. Answers change in two cases only, both under Fixed: `nearest` past 80° of latitude, and a filter's column name that holds a space.
+
+### Security
+
+- **One `/reverse` request could hold a core for good.** With `nearest`, a position close to a pole (`lat=89.5`) was searched without end, past the client leaving and SIGTERM. Past 80° of latitude, `nearest` now answers nothing. The BAN's document nearest to a pole, La Terre-Adélie at −75.6°, is still found.
+- **`serde_json` 1.0.157,** past RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. addok-rs does not use the features they concern, so it was not exposed.
+
+### Changed
+
+- **Geocoding is faster, the answers byte-identical.** On a 14-core Mac, `addok-cli batch` gains 21% on one core and 41 to 45% on 14 (medians of 7 interleaved rounds). There are two causes:
+  - **Less copying, on every system:** a query is copied only by the cleaning rules that match it, and the labels a candidate is compared with are made without a list for each. Alone, 8 to 12% on the same Mac.
+  - **mimalloc in place of the system's allocator, on macOS only.** On 14 cores, peak memory goes from 370 to 575 MB. On Linux it gained 3 to 8% for up to twice the memory, so the image keeps glibc's.
+- **`/search/csv` and `/reverse/csv` read a wide file without quoted fields sooner:** 276 ms instead of 900 for 5,000 rows of 100 columns, 158 instead of 290 for 20 columns. A file with quoted fields takes as long as before.
+- **Rows filtered on several values keep the large unions in cache.** Batches filtered on two postcode columns and two types take 77 µs a row instead of 154 on one thread, 10 instead of 58 on 14.
+- **`addok-core` loses the functions only a comparison with addok used:** `search_traced`, `search_filtered`, `search_autocomplete`, `geohash::parse` and what they returned.
+
+### Fixed
+
+- **`addok-cli batch`, `reverse` and `export` keep the previous output when a write fails.** They wrote over it in place, so a full disk left it cut short. They now write beside it, then rename, as `build` does. An output that is not a file, such as `/dev/stdout`, is written directly.
+- **A filter's column name may hold a space over HTTP.** `/batch`, `/reverse/batch`, `/search/csv` and `/reverse/csv` split `postcode=code postal` into two columns. **If you named two columns in one field** (`postcode=cp1 cp2`), repeat the field instead (`postcode=cp1`, `postcode=cp2`), as the guide says.
+- **The test v0.17.0 describes for `export` exists:** each exported row is compared with batch's answer to its address, column by column. The release had shipped without it.
+
 ## v0.17.0 — 2026-11-26
 
 Every house number of an index, exported as batch answers it. No change in answers, and the index format is v0.16.0's.
