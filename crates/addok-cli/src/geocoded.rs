@@ -451,12 +451,13 @@ fn words(text: &str) -> Vec<String> {
 }
 
 fn geocoded(best: &Found, next: Option<&Found>) -> Geocoded {
-    Geocoded {
-        label: best.label().to_owned(),
-        score: round(best.score),
-        score_next: next.map(|next| round(next.score)),
-        ..answered(&best.document, best.housenumber.as_ref())
-    }
+    Geocoded { score: round(best.score), score_next: next.map(|next| round(next.score)), ..reversed(best) }
+}
+
+/// What reverse writes of a result, but its distance: `answered`, and its
+/// label.
+pub fn reversed(found: &Found) -> Geocoded {
+    Geocoded { label: found.label().to_owned(), ..answered(&found.document, found.housenumber.as_ref()) }
 }
 
 /// What a result writes of the document it answers with and of the house

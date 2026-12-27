@@ -18,14 +18,16 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use addok_core::document::{Number, Text};
+use addok_core::document::Number;
 use addok_core::reverse::{reverse, reverse_nearest};
 use addok_core::search::{Center, Found};
 use addok_core::index::Index;
 
+use crate::batch::REVERSE_RESULTS;
 use crate::geocoded::{coordinate as read_coordinate, nearest_radius};
 use crate::geocoded::{
-    FilterColumns, Geocoded, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Warning, geocode, split_housenumber,
+    FilterColumns, Geocoded, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Warning, geocode, reversed,
+    split_housenumber,
 };
 use crate::pycsv::{self, Dialect};
 
@@ -195,26 +197,6 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
     Ok(response(request, encoding, with_signature, out, warnings))
 }
 
-/// addok-csv's `CSV_REVERSE_HEADERS`, then its `CSV_EXTRA_FIELDS`, but
-/// `result_street`, as on `/search/csv`.
-const REVERSE_HEADERS: [&str; 15] = [
-    "result_latitude",
-    "result_longitude",
-    "result_label",
-    "result_distance",
-    "result_type",
-    "result_id",
-    "result_housenumber",
-    "result_name",
-    "result_postcode",
-    "result_city",
-    "result_context",
-    "result_citycode",
-    "result_oldcitycode",
-    "result_oldcity",
-    "result_district",
-];
-
 /// What addok-csv's `/reverse/csv` answers to the request: the same file
 /// out with the address nearest each row's position, read from its
 /// `latitude` or `lat` column, and its `longitude`, `lon`, `lng` or
@@ -232,7 +214,10 @@ pub fn reverse_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Resul
     let filter_columns = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
     check_columns(&fieldnames, columns.iter().chain(filter_columns.columns()))?;
     let mut headers = fieldnames.clone();
-    let new = REVERSE_HEADERS.iter().filter(|&&header| !fieldnames.iter().any(|name| name == header));
+    // addok-csv's `CSV_REVERSE_HEADERS`, then its `CSV_EXTRA_FIELDS`, but
+    // `result_street`, as on `/search/csv`.
+    let results = REVERSE_RESULTS.map(|(name, _)| name);
+    let new = results.iter().filter(|&&header| !fieldnames.iter().any(|name| name == header));
     headers.extend(new.map(|&header| header.to_owned()));
 
     let mut out = String::new();
@@ -266,7 +251,7 @@ pub fn reverse_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Resul
         });
         let result = found.as_ref().map(reverse_cells);
         let cells = headers.iter().map(|header| {
-            let computed = REVERSE_HEADERS.iter().position(|known| known == header);
+            let computed = results.iter().position(|known| known == header);
             match (&result, computed) {
                 (Some(result), Some(i)) => result[i].as_str(),
                 _ => value(header),
@@ -277,32 +262,12 @@ pub fn reverse_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Resul
     Ok(response(request, encoding, with_signature, out, Vec::new()))
 }
 
-/// The values a row takes for `REVERSE_HEADERS`, as addok-csv writes them.
-fn reverse_cells(found: &Found) -> [String; 15] {
-    let document = &found.document;
-    let (lat, lon) = match &found.housenumber {
-        Some(number) => (Some(number.lat), Some(number.lon)),
-        None => (document.lat, document.lon),
-    };
-    let number = |number: Option<Number>| number.as_ref().map_or(String::new(), python_number);
-    let text = |text: &Text| text.first().unwrap_or_default().to_owned();
-    [
-        number(lat),
-        number(lon),
-        found.label().to_owned(),
-        (found.distance.unwrap_or_default() as i64).to_string(),
-        found.kind().to_owned(),
-        found.id().to_owned(),
-        found.housenumber.as_ref().map_or(String::new(), |number| number.number.clone()),
-        text(&document.name),
-        text(&document.postcode),
-        text(&document.city),
-        text(&document.context),
-        text(&document.citycode),
-        text(&document.oldcitycode),
-        text(&document.oldcity),
-        text(&document.district),
-    ]
+/// The values a row takes for `REVERSE_RESULTS`, as addok-csv writes them:
+/// `cells`, the distance in place of the two scores.
+fn reverse_cells(found: &Found) -> Vec<String> {
+    let mut cells = Vec::from(cells(reversed(found)));
+    cells.splice(3..5, [(found.distance.unwrap_or_default() as i64).to_string()]);
+    cells
 }
 
 /// The request's file decoded as addok-csv decodes it: its encoding,
