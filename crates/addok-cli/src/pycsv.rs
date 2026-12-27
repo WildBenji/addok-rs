@@ -66,10 +66,26 @@ static QUOTED: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     })
 });
 
+/// Whether one of `QUOTED` may match: each begins with a quote that opens a
+/// line or follows neither a word character nor a quote, unlike those of
+/// "L'Haÿ" or `l''été`.
+fn may_quote(data: &str) -> bool {
+    let mut previous = '\n';
+    data.chars().any(|c| {
+        let before = std::mem::replace(&mut previous, c);
+        let word = before.is_alphabetic() || before.is_ascii_digit() || before == '_';
+        matches!(c, '"' | '\'') && !word && !matches!(before, '"' | '\'')
+    })
+}
+
 /// `Sniffer._guess_quote_and_delimiter`, but its double-quote guess, which
 /// addok-csv overrides: the quote character, the delimiter and whether
 /// spaces follow it, from the quoted fields.
 fn guess_quote_and_delimiter(data: &str) -> (Option<char>, Option<char>, bool) {
+    // Reading the file four times over, on most to find nothing.
+    if !may_quote(data) {
+        return (None, None, false);
+    }
     let mut found = Vec::new();
     for regex in QUOTED.iter() {
         found = regex.captures_iter(data).map(Result::unwrap).collect();
@@ -443,6 +459,19 @@ mod tests {
         // Every character is as consistent: the greatest wins.
         assert_eq!(sniff("abc").unwrap().delimiter, 'c');
         assert_eq!(sniff(""), None);
+    }
+
+    #[test]
+    fn looks_for_quoted_fields_wherever_one_may_be() {
+        // Every text of five of these: none passed over that a pattern matches.
+        const CHARS: [char; 8] = ['a', 'é', '²', ';', ' ', '"', '\'', '\n'];
+        for i in 0..CHARS.len().pow(5) {
+            let text: String = (0..5).map(|place| CHARS[i / CHARS.len().pow(place) % CHARS.len()]).collect();
+            if !may_quote(&text) {
+                assert!(!QUOTED.iter().any(|regex| regex.is_match(&text).unwrap()), "{text:?}");
+            }
+        }
+        assert!(!may_quote("q;ville\r\n1 rue de l'Église;L'Haÿ-les-Roses\r\n"));
     }
 
     #[test]
