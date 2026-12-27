@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.0.0 — 2026-12-27
 
-Faster geocoding, a request that could hold a core for good, and output files that survive a failed write. The index format is v0.16.0's: no rebuild. Answers change in two cases only, both under Fixed: `nearest` past 80° of latitude, and a filter's column name that holds a space.
+Faster geocoding, a request that could hold a core for good, and output files that survive a failed write. The index format is v0.16.0's: no rebuild. Answers change in two cases only: `nearest` past 80° of latitude (under Security), and a filter's column name that holds a space (under Fixed).
 
 ### Security
 
@@ -23,6 +23,10 @@ Faster geocoding, a request that could hold a core for good, and output files th
 - **`addok-cli batch`, `reverse` and `export` keep the previous output when a write fails.** They wrote over it in place, so a full disk left it cut short. They now write beside it, then rename, as `build` does. An output that is not a file, such as `/dev/stdout`, is written directly.
 - **A filter's column name may hold a space over HTTP.** `/batch`, `/reverse/batch`, `/search/csv` and `/reverse/csv` split `postcode=code postal` into two columns. **If you named two columns in one field** (`postcode=cp1 cp2`), repeat the field instead (`postcode=cp1`, `postcode=cp2`), as the guide says.
 - **The test v0.17.0 describes for `export` exists:** each exported row is compared with batch's answer to its address, column by column. The release had shipped without it.
+
+### Documentation
+
+- **The README and the guide no longer give match rates with addok.** They came from a comparison harness that is no longer trusted and is not in this repository. The README now says which rules addok-rs follows, and where answers may differ.
 
 ## v0.17.0 — 2026-11-26
 
