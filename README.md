@@ -127,7 +127,6 @@ Une première compilation prend quelques minutes. Pour une nouvelle édition de 
 | **Démarrage**, index prêt à répondre | 21 s à chaud, 102 s à froid | **moins d'une milliseconde** |
 | **Construction de l'index, France entière** | 21 min, plafonnée par Redis | **90 s**, sur un seul cœur |
 | **À faire tourner** | gunicorn, ses workers Python, Redis et SQLite | **un seul binaire** |
-| **Réponses identiques à addok 1.3.2** (88 811 requêtes réelles) | — | **99,86 %**, chaque écart expliqué |
 
 *Mesures faites sur un MacBook M1 Pro à 8 cœurs avec 100 000 adresses postales françaises réelles, saisies à la main, dans leur ordre d'origine (département par département). Le chiffre d'addok est celui de l'image `etalab/addok`. Celui d'addok-rs inclut le client HTTP, qui tournait sur la même machine.*
 
@@ -259,7 +258,7 @@ Tout le reste est un **écart**, et chaque écart doit être expliqué. Deux ord
 
 | Jeu de requêtes (adresses réelles) | Requêtes | Identiques | Ex æquo | Écarts, tous expliqués |
 |---|---|---|---|---|
-| Adresses complètes | 88 811 | 88 690 (99,86 %) | 37 | 84 |
+| Adresses complètes | 88 811 | 88 690 | 37 | 84 |
 | Sans code postal | 88 466 | 88 374 (99,90 %) | 39 | 53 |
 | Sans ville | 88 067 | 87 999 (99,92 %) | 34 | 34 |
 
