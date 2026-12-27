@@ -162,7 +162,7 @@ ou, pour une section ajoutée :
 ban.addok: index without a GeohashCells section: written by an older addok-rs, or damaged; rebuild it with `addok-cli build`
 ```
 
-Il suffit de relancer `addok-cli build`. C'est le cas en passant d'une version antérieure à 0.11 (l'index y a gagné les cellules géographiques de la [recherche autour d'un point](#chercher-autour-dun-point) et du [géocodage inverse](#géocodage-inverse--addok-cli-reverse)), et en passant à cette version, qui donne à l'index l'[ancienne commune propre à chaque numéro](#lancienne-commune-propre-à-chaque-numéro----numbers).
+Il suffit de relancer `addok-cli build`. C'est le cas en passant d'une version antérieure à 0.11 (l'index y a gagné les cellules géographiques de la [recherche autour d'un point](#chercher-autour-dun-point) et du [géocodage inverse](#géocodage-inverse--addok-cli-reverse)), ou d'une version antérieure à 0.16 (l'index y a gagné l'[ancienne commune propre à chaque numéro](#lancienne-commune-propre-à-chaque-numéro----numbers)).
 
 ---
 
@@ -522,7 +522,7 @@ curl http://localhost:7878/health
 ```
 
 ```json
-{"cores":8,"documents":2464369,"status":"HEALTHY","version":"0.17.0"}
+{"cores":8,"documents":2464369,"status":"HEALTHY","version":"1.0.0"}
 ```
 
 - **La réponse est immédiate :** pas de géocodage, et pas d'attente derrière les requêtes en cours, même quand tous les cœurs sont occupés. C'est le point à interroger au démarrage, jusqu'à ce qu'il réponde, puis pour la supervision.
@@ -680,7 +680,7 @@ En CSV, toutes ces valeurs sont du texte et une valeur absente est une cellule v
 
 ### Compléter les adresses incomplètes
 
-Il n'y a rien de particulier à faire. Si le code postal ou la ville manque dans une ligne, laissez la cellule vide : la recherche s'appuie sur le reste de l'adresse. Le résultat apporte alors le code postal (`result_postcode`), la commune (`result_city`), le code INSEE (`result_citycode`) et le contexte (`result_context`) de l'adresse trouvée. Ce cas est vérifié face à addok, avec 99,90 % de réponses identiques sans code postal et 99,92 % sans ville.
+Il n'y a rien de particulier à faire. Si le code postal ou la ville manque dans une ligne, laissez la cellule vide : la recherche s'appuie sur le reste de l'adresse. Le résultat apporte alors le code postal (`result_postcode`), la commune (`result_city`), le code INSEE (`result_citycode`) et le contexte (`result_context`) de l'adresse trouvée.
 
 ### Filtrer les résultats
 
@@ -736,7 +736,7 @@ Le géocodage inverse d'addok ne cherche qu'aux alentours immédiats de la posit
 | Au hasard en France métropolitaine (cadre englobant, mer comprise) | 32,2 % | 4,9 % (47 m plus loin) | 58,7 % |
 
 - **Là où addok trouve l'adresse la plus proche, `nearest` rend la même réponse.** Il n'en change que là où addok se trompe ou ne répond rien. Sur 300 positions, ses réponses ont été vérifiées contre toutes les 28,5 millions de positions de la BAN.
-- **Le coût vient du vide.** Près d'une adresse, `nearest` répond aussi vite que la recherche d'addok ; loin de toute adresse, il explore tout le rayon : environ 0,5 ms par position sans adresse à moins de 5 km, 2 ms pour 10 km.
+- **Le coût vient du vide.** Près d'une adresse, `nearest` répond aussi vite que la recherche d'addok ; loin de toute adresse, il explore tout le rayon : environ 0,5 ms par position sans adresse à moins de 5 km, 2 ms pour 10 km. Au-delà de 80° de latitude, nord ou sud, où la BAN n'a aucune adresse, il ne répond rien.
 
 ### Code postal faux : le repli sur la commune
 

@@ -7,6 +7,10 @@
 mod fr;
 mod france;
 
+use std::borrow::Cow;
+
+use fancy_regex::Regex;
+
 /// A query's token, with what search reads from it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -89,6 +93,17 @@ fn tokenize(text: &str) -> Vec<Token> {
     tokens.collect()
 }
 
+/// The text through each rule in turn, copied only by those that match.
+fn replace_each<'t>(rules: &[(Regex, &str)], text: &'t str) -> Cow<'t, str> {
+    let mut text = Cow::Borrowed(text);
+    for (pattern, replacement) in rules {
+        if let Cow::Owned(replaced) = pattern.replace_all(&text, *replacement) {
+            text = Cow::Owned(replaced);
+        }
+    }
+    text
+}
+
 /// Python's `\w`: letters, numbers and `_`.
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -141,7 +156,16 @@ pub fn short_ordinal(suffix: &str) -> Option<String> {
 /// made a space, spaces collapsed and trimmed. "n°5" becomes "ndeg5", and
 /// "s/ mer" "s mer".
 pub fn fold(text: &str) -> String {
-    let text = transliterate(text);
+    if !text.is_ascii() {
+        return join_words(&transliterate(text));
+    }
+    // As `transliterate` would, without its copy.
+    let mut folded = join_words(text);
+    folded.make_ascii_lowercase();
+    folded
+}
+
+fn join_words(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
     let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
     for word in words.filter(|word| !word.is_empty()) {

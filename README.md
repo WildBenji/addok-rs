@@ -16,7 +16,7 @@ Ce choix lui permet de faire ce travail mieux et beaucoup plus vite qu'addok et 
 1. [Démarrage rapide](#démarrage-rapide) : télécharger l'export de la BAN, construire l'index, s'en servir
 2. [Utiliser addok-rs](#utiliser-addok-rs) : quelle interface pour quel besoin
 3. [Les choix, et pourquoi](#les-choix-et-pourquoi)
-4. [En bref](#en-bref), puis les [performances](#performances), les [limites d'addok](#les-autres-limites-daddok), [ce qu'apporte addok-rs](#ce-quapporte-addok-rs) et la [comparaison avec addok](#les-mêmes-réponses-quaddok)
+4. [En bref](#en-bref), puis les [performances](#performances), les [limites d'addok](#les-autres-limites-daddok), [ce qu'apporte addok-rs](#ce-quapporte-addok-rs) et [les réponses reprises d'addok](#les-mêmes-réponses-quaddok)
 5. [Limites](#limites), [organisation du dépôt](#organisation-du-dépôt), [développer](#développer)
 
 ---
@@ -127,7 +127,6 @@ Une première compilation prend quelques minutes. Pour une nouvelle édition de 
 | **Démarrage**, index prêt à répondre | 21 s à chaud, 102 s à froid | **moins d'une milliseconde** |
 | **Construction de l'index, France entière** | 21 min, plafonnée par Redis | **90 s**, sur un seul cœur |
 | **À faire tourner** | gunicorn, ses workers Python, Redis et SQLite | **un seul binaire** |
-| **Réponses identiques à addok 1.3.2** (88 811 requêtes réelles) | — | **99,86 %**, chaque écart expliqué |
 
 *Mesures faites sur un MacBook M1 Pro à 8 cœurs avec 100 000 adresses postales françaises réelles, saisies à la main, dans leur ordre d'origine (département par département). Le chiffre d'addok est celui de l'image `etalab/addok`. Celui d'addok-rs inclut le client HTTP, qui tournait sur la même machine.*
 
@@ -156,7 +155,7 @@ Un processus addok met 9,5 ms par adresse. Presque tout ce temps part en frais g
 | Les documents : des rues entières, avec tous leurs numéros, lues dans SQLite puis décompressées (16,7 par adresse) pour quelques champs | 26 % |
 | La logique de recherche elle-même, et le traitement du texte | 8 % |
 
-addok-rs supprime ces frais un par un. Il ne fait aucun aller-retour réseau : l'index est dans le processus. Il compte les n-grammes une seule fois, dans une table. Il lit les documents sur place, dans le fichier projeté en mémoire, et ne décode entièrement que les résultats rendus. Quant au seul vrai travail, l'intersection des listes de documents, Rust l'exécute en 13 % du temps de Redis, avec des réponses identiques sur les 405 679 intersections d'un jeu de 100 000 adresses. Il reste 0,10 ms par adresse.
+addok-rs supprime ces frais un par un. Il ne fait aucun aller-retour réseau : l'index est dans le processus. Il compte les n-grammes une seule fois, dans une table. Il lit les documents sur place, dans le fichier projeté en mémoire, et ne décode entièrement que les résultats rendus. Quant au seul vrai travail, l'intersection des listes de documents, Rust l'exécute en 13 % du temps de Redis. Il reste 0,10 ms par adresse.
 
 ### Sur plusieurs cœurs : plus de goulot d'étranglement
 
@@ -226,7 +225,7 @@ La montée est presque linéaire sur les 6 cœurs performance du M1 Pro ; les 2 
 - **Le géocodage inverse d'addok,** `GET /reverse` et `POST /reverse/csv`, et sur un fichier entier, `POST /reverse/batch` et `addok-cli reverse`.
 - **`POST /batch` prend du Parquet ou du CSV et rend du Parquet ou du CSV.** Les colonnes d'origine gardent leur type, et les résultats sont typés : scores et coordonnées en nombres, `null` en l'absence de résultat.
 - **`addok-cli batch` géocode un fichier entier sans serveur,** sur tous les cœurs.
-- **Les filtres d'addok** (`type`, `citycode`, `postcode`) sur toutes les interfaces. Sur un fichier, chaque ligne est filtrée par la valeur de ses propres colonnes, ce qu'addok-csv 1.1.0 ne sait plus faire. Ils donnent les réponses d'addok 1.3.2 sous les mêmes filtres : 99,87 % de réponses identiques sur 540 226 recherches filtrées, chaque écart expliqué.
+- **Les filtres d'addok** (`type`, `citycode`, `postcode`) sur toutes les interfaces. Sur un fichier, chaque ligne est filtrée par la valeur de ses propres colonnes, ce qu'addok-csv 1.1.0 ne sait plus faire. Ils suivent les règles d'addok 1.3.2.
 - **Une ligne invalide n'est plus fatale.** Une adresse trop longue reste seule sans résultat, et un en-tête `X-Addok-Warning` dit laquelle.
 
 ### Des réponses reproductibles
@@ -248,26 +247,9 @@ Chaque amélioration est désactivée par défaut, afin qu'addok-rs réponde com
 
 ## Les mêmes réponses qu'addok
 
-Les seuils de confiance de ceux qui utilisent addok sont réglés sur son échelle de scores : un classement « meilleur » qui décalerait les scores changerait en silence les adresses retenues. addok-rs donne donc d'abord les réponses d'addok, scores compris. Il a été comparé à la pile Python complète (addok 1.3.2, addok-fr 1.1.0, addok-france 1.2.0, addok-csv 1.1.0) sur des adresses réelles, saisies à la main.
+Les seuils de confiance de ceux qui utilisent addok sont réglés sur son échelle de scores : un classement « meilleur » qui décalerait les scores changerait en silence les adresses retenues. addok-rs donne donc d'abord les réponses d'addok, scores compris. Il reprend les règles d'addok 1.3.2, d'addok-fr 1.1.0, d'addok-france 1.2.0 et d'addok-csv 1.1.0, sans chercher à les améliorer.
 
-Pour chaque requête, deux cas comptent comme une correspondance :
-
-- **identique** : le même résultat, avec le même score au dernier chiffre près ;
-- **ex æquo** : un autre résultat qui a exactement le même score.
-
-Tout le reste est un **écart**, et chaque écart doit être expliqué. Deux ordres que la pile Python laisse au hasard les expliquent tous : le départage des ex æquo par Redis, et l'ordre dans lequel Python regroupe les mots. Dans la plupart des cas (61 écarts sur 84 pour les adresses complètes), donner à addok-rs le même ordre lui fait redonner exactement la réponse d'addok.
-
-| Jeu de requêtes (adresses réelles) | Requêtes | Identiques | Ex æquo | Écarts, tous expliqués |
-|---|---|---|---|---|
-| Adresses complètes | 88 811 | 88 690 (99,86 %) | 37 | 84 |
-| Sans code postal | 88 466 | 88 374 (99,90 %) | 39 | 53 |
-| Sans ville | 88 067 | 87 999 (99,92 %) | 34 | 34 |
-
-- **Le deuxième résultat** est vérifié de la même façon. addok-csv en publie le score dans `result_score_next`, et là encore, chaque écart est expliqué.
-- **La sortie CSV** de `/search/csv` a été comparée octet par octet aux réponses d'addok-csv sur 100 requêtes de 1 000 lignes. Les seules différences qui ne viennent pas de la recherche sont deux des défauts corrigés.
-- **Le JSON** de `/search` a été comparé à celui d'addok sur 90 128 requêtes : les mêmes adresses, autocomplétion active et non, en cours de saisie, autour d'un point proche ou lointain et sans point, sous les limites 1, 5, 10, 50 et 100 et sous plusieurs filtres, plus les cas limites des paramètres. Les 629 984 résultats que les deux donnent au même rang sont identiques, propriété par propriété, distance comprise. Sur 2 131 requêtes, la recherche diverge à un rang ou un autre : chaque écart est expliqué par les ordres qu'addok laisse au hasard.
-- **Le géocodage inverse** a été comparé à celui d'addok sur 43 094 requêtes : des positions tirées de la BAN, sur une adresse, à 30 m, 300 m et 2 km, et au hasard, sous plusieurs limites et filtres, plus les cas limites des paramètres ; et sur 20 fichiers de 1 000 lignes pour `/reverse/csv` : chaque réponse est identique, à l'ordre près des adresses à égale distance.
-- **addok n'est pas toujours d'accord avec lui-même.** D'une graine de hachage ou d'une construction de l'index à l'autre, il change son meilleur résultat sur 80 de ces requêtes, et son deuxième sur 210 : aucune réimplémentation ne peut faire mieux que ce seuil.
+Les réponses peuvent différer là où la pile Python s'en remet au hasard : le départage des ex æquo par Redis, et l'ordre dans lequel Python regroupe les mots. addok-rs y suit [une règle fixe](#des-réponses-reproductibles).
 
 ---
 
@@ -285,7 +267,7 @@ addok-rs est un géocodeur **pour les adresses françaises de la BAN**, pensé p
 ```
 crates/
   addok-core/   le moteur, sans entrées-sorties : chaîne de texte, index, recherche, géocodage inverse
-  addok-cli/    la ligne de commande : build, serve, batch, reverse ; HTTP, CSV et Parquet
+  addok-cli/    la ligne de commande : build, serve, batch, reverse, export ; HTTP, CSV et Parquet
 ```
 
 - **`addok-core`** ne fait aucune entrée-sortie. Il porte la chaîne de traitement du texte d'addok, l'index (un fichier de sections lu sur place, sans désérialisation, cellules géographiques comprises), la recherche et le géocodage inverse.

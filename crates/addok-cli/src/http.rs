@@ -30,7 +30,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
 
 use crate::batch::{self, Format, Options, ReverseOptions};
-use crate::geocoded::{self, FilterColumns, Geocoding, LIMIT, MIN_SCORE, PositionColumns, Warning, nearest_radius};
+use crate::geocoded::{self, FilterColumns, LIMIT, MIN_SCORE, PositionColumns, Settings, Warning, nearest_radius};
 use crate::search_csv::{self, Error, Request, flag};
 use crate::search_json;
 
@@ -275,7 +275,7 @@ const WARNING: HeaderName = HeaderName::from_static("x-addok-warning");
 
 /// `/batch`'s formats and options, from its parameters.
 fn batch_options(request: &Request) -> Result<(Format, Format, Options), String> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let (input, output) = formats(request)?;
     let min_score = match param("min_score") {
         None => MIN_SCORE,
@@ -300,10 +300,10 @@ fn batch_options(request: &Request) -> Result<(Format, Format, Options), String>
     let columns = request.params.get("columns").cloned().unwrap_or_default();
     let result_columns = request.params.get("result_columns").cloned().unwrap_or_default();
     let filters = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
-    let position = PositionColumns::named(param("lat").map(String::as_str), param("lon").map(String::as_str))?;
+    let position = PositionColumns::named(param("lat"), param("lon"))?;
     let options = Options {
         columns,
-        geocoding: Geocoding { min_score, postcode_fallback, plain_number, limit, round_scores },
+        settings: Settings { min_score, postcode_fallback, plain_number, limit, round_scores },
         threads: 1,
         result_columns,
         filters,
@@ -314,7 +314,7 @@ fn batch_options(request: &Request) -> Result<(Format, Format, Options), String>
 
 /// `/reverse/batch`'s formats and options, from its parameters.
 fn reverse_batch_options(request: &Request) -> Result<(Format, Format, ReverseOptions), String> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last()).map(String::as_str);
+    let param = |name: &str| request.last(name);
     let (input, output) = formats(request)?;
     let options = ReverseOptions {
         position: PositionColumns::named(param("lat"), param("lon"))?,
@@ -328,7 +328,7 @@ fn reverse_batch_options(request: &Request) -> Result<(Format, Format, ReverseOp
 /// A table route's input and output formats, from its parameters: the
 /// file's extension unless named, the output the input's.
 fn formats(request: &Request) -> Result<(Format, Format), String> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let delimiter = |name: &str| match param(name) {
         None => Ok(batch::DELIMITER),
         Some(value) => {
@@ -466,7 +466,7 @@ mod tests {
     fn reads_batch_options() {
         let (input, output, options) = batch_options(&request("addresses.parquet", &[])).unwrap();
         assert_eq!((input, output), (Format::Parquet, Format::Parquet));
-        assert_eq!((options.geocoding, options.threads), (Geocoding::default(), 1));
+        assert_eq!((options.settings, options.threads), (Settings::default(), 1));
         assert!(options.columns.is_empty() && options.result_columns.is_empty());
         // The output follows the input, with its own delimiter.
         let (input, output, _) =
@@ -485,14 +485,17 @@ mod tests {
             ("round_scores", "0"),
             ("result_columns", "result_label"),
             ("result_columns", "result_num"),
+            ("postcode", "code postal"),
+            ("postcode", "cp"),
         ];
         let (input, output, options) = batch_options(&request("chunk", &params)).unwrap();
         assert_eq!((input, output), (Format::Csv { delimiter: ';' }, Format::Parquet));
         assert_eq!(options.columns, ["ad3", "city"]);
-        let geocoding =
-            Geocoding { min_score: 0.7, postcode_fallback: true, plain_number: true, limit: 2, round_scores: false };
-        assert_eq!(options.geocoding, geocoding);
+        let settings =
+            Settings { min_score: 0.7, postcode_fallback: true, plain_number: true, limit: 2, round_scores: false };
+        assert_eq!(options.settings, settings);
         assert_eq!(options.result_columns, ["result_label", "result_num"]);
+        assert_eq!(options.filters.postcode, ["code postal", "cp"]);
         // Nothing names the format; delimiters are one character.
         assert!(batch_options(&request("addresses", &[])).is_err());
         assert!(batch_options(&request("a.csv", &[("input_delimiter", ";;")])).is_err());

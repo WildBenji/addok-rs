@@ -67,7 +67,7 @@ pub fn housenumber_token(number: &str) -> String {
 /// addok's `DEFAULT_BOOST`.
 const DEFAULT_BOOST: f64 = 1.0;
 /// addok's `IMPORTANCE_WEIGHT`.
-const IMPORTANCE_WEIGHT: f64 = 0.1;
+pub(crate) const IMPORTANCE_WEIGHT: f64 = 0.1;
 
 /// addok's `float(doc.get("importance", 0.0))`.
 fn importance(doc: &Document) -> f64 {
@@ -206,7 +206,8 @@ pub struct Index<B> {
 /// A filter's unions, by its name and its values, sorted.
 type Unions = HashMap<(String, Vec<String>), Arc<[DocId]>>;
 
-/// How many unions an index keeps; past that, it starts over.
+/// How many unions an index keeps; past that, the smallest makes room, the
+/// quickest to make again.
 const UNIONS_KEPT: usize = 64;
 
 impl<B: AsRef<[u8]>> Index<B> {
@@ -518,11 +519,6 @@ impl<B: AsRef<[u8]>> Index<B> {
         }
     }
 
-    /// How many cells documents lie in.
-    pub fn geohash_cells(&self) -> usize {
-        self.array::<u64>(Kind::GeohashCells).len()
-    }
-
     /// The documents a filter holds, ascending, addok's `f|<name>|<value>`.
     pub fn filter(&self, name: &str, value: &str) -> &[DocId] {
         let keys = self.strings(Kind::FilterKeys, Kind::FilterKeyOffsets);
@@ -548,7 +544,8 @@ impl<B: AsRef<[u8]>> Index<B> {
         let union: Arc<[DocId]> = crate::postings::union_sets(&lists).into();
         let mut unions = lock();
         if unions.len() >= UNIONS_KEPT {
-            unions.clear();
+            let smallest = unions.iter().min_by_key(|(_, union)| union.len()).map(|(key, _)| key.clone());
+            unions.remove(&smallest.expect("a union, as many are kept"));
         }
         unions.insert(key, union.clone());
         union
@@ -600,6 +597,17 @@ mod tests {
         let index = build(vec![municipality()]);
         assert!(index.filter_union("type", &["municipality|street", "locality"]).is_empty());
         assert_eq!(&*index.filter_union("type", &["municipality", "street", "locality"]), &[0]);
+    }
+
+    #[test]
+    fn small_unions_leave_a_large_one_kept() {
+        let index = build(vec![municipality(), street()]);
+        let large = index.filter_union("type", &["municipality", "street"]);
+        for i in 0..2 * UNIONS_KEPT {
+            index.filter_union("postcode", &["75001", &i.to_string()]);
+        }
+        assert!(Arc::ptr_eq(&large, &index.filter_union("type", &["municipality", "street"])));
+        assert_eq!(index.unions.lock().unwrap().len(), UNIONS_KEPT);
     }
 
     /// The index of these documents, written then opened.

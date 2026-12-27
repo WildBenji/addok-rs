@@ -3,7 +3,7 @@
 
 use addok_core::document::{Document, HouseNumber, Number, Text};
 use addok_core::index::Index;
-use addok_core::search::{Center, Filters, Found, Options, search, search_with};
+use addok_core::search::{Center, Filters, Found, Options, plain_number, search, search_with};
 use addok_core::text::{QUERY_MAX_LENGTH, QueryTooLong, fold, is_street_type, short_ordinal};
 
 use crate::search_csv::flag;
@@ -48,12 +48,12 @@ pub struct FilterColumns {
 }
 
 impl FilterColumns {
-    /// The filters' columns by name, as addok's HTTP layer reads a filter's
-    /// values: each given value split on spaces.
+    /// The filters' columns by name: each given value names one column, whose
+    /// name may hold spaces; an empty value names none.
     pub fn named<'a>(named: impl Fn(&str) -> Option<&'a [String]>) -> Self {
         let columns = |name: &str| {
             let values = named(name).unwrap_or_default().iter();
-            values.flat_map(|value| value.split(' ')).filter(|column| !column.is_empty()).map(str::to_owned).collect()
+            values.filter(|column| !column.is_empty()).cloned().collect()
         };
         FilterColumns {
             kind: columns("type"),
@@ -254,10 +254,9 @@ pub fn split_housenumber(housenumber: &str) -> [Option<String>; 3] {
     [some(num), some(complement), some(&short)]
 }
 
-/// How `geocode` searches each row and writes its answer: addok-csv's by
-/// default.
+/// How `geocode` searches each row and writes its answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Geocoding {
+pub struct Settings {
     /// The rounded score a best result must exceed.
     pub min_score: f64,
     /// Whether to search again without a wrong postcode.
@@ -275,9 +274,10 @@ pub struct Geocoding {
     pub round_scores: bool,
 }
 
-impl Default for Geocoding {
+/// addok-csv's.
+impl Default for Settings {
     fn default() -> Self {
-        Geocoding { min_score: MIN_SCORE, postcode_fallback: false, plain_number: false, limit: LIMIT, round_scores: true }
+        Settings { min_score: MIN_SCORE, postcode_fallback: false, plain_number: false, limit: LIMIT, round_scores: true }
     }
 }
 
@@ -291,25 +291,25 @@ pub fn geocode<B: AsRef<[u8]>>(
     query: &str,
     filters: &Filters,
     center: Option<Center>,
-    geocoding: &Geocoding,
+    settings: Settings,
 ) -> Result<Option<Geocoded>, QueryTooLong> {
-    let options = Options { limit: geocoding.limit, autocomplete: false, filters: filters.clone(), center };
+    let options = Options { limit: settings.limit, autocomplete: false, filters: filters.clone(), center };
     let mut found = search_with(index, query, &options)?;
-    if geocoding.postcode_fallback && let Some(rescued) = postcode_fallback(index, query, &options, &found)? {
+    if settings.postcode_fallback && let Some(rescued) = postcode_fallback(index, query, &options, &found)? {
         found = rescued;
     }
     // After the postcode fallback, whose rescue is a house number: the
     // plain number never keeps it from searching again. Only on a street
     // trusted as one: below the bar, it is mostly the wrong street.
-    if geocoding.plain_number
+    if settings.plain_number
         && let Some(best) = found.first()
         && round(best.score) >= CONFIDENT_SCORE
-        && let Some(plain) = addok_core::search::plain_number(index, query, filters, best)?
+        && let Some(plain) = plain_number(index, query, filters, best)?
     {
         found[0] = plain;
     }
-    let best = found.first().filter(|best| round(best.score) > geocoding.min_score);
-    Ok(best.map(|best| geocoded(best, found.get(1), geocoding.round_scores)))
+    let best = found.first().filter(|best| round(best.score) > settings.min_score);
+    Ok(best.map(|best| geocoded(best, found.get(1), settings.round_scores)))
 }
 
 /// The postcode fallback: when `found` holds no confident house
@@ -487,12 +487,13 @@ fn words(text: &str) -> Vec<String> {
 
 fn geocoded(best: &Found, next: Option<&Found>, round_scores: bool) -> Geocoded {
     let score = |found: &Found| if round_scores { round(found.score) } else { found.score };
-    Geocoded {
-        label: best.label().to_owned(),
-        score: score(best),
-        score_next: next.map(score),
-        ..answered(&best.document, best.housenumber.as_ref())
-    }
+    Geocoded { score: score(best), score_next: next.map(score), ..reversed(best) }
+}
+
+/// What reverse writes of a result, but its distance: `answered`, and its
+/// label.
+pub fn reversed(found: &Found) -> Geocoded {
+    Geocoded { label: found.label().to_owned(), ..answered(&found.document, found.housenumber.as_ref()) }
 }
 
 /// What a result writes of the document it answers with and of the house
@@ -582,6 +583,14 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_column_s_name_may_hold_spaces() {
+        let postcode = ["code postal", "", "cp"].map(str::to_owned);
+        let named = FilterColumns::named(|name| (name == "postcode").then_some(&postcode[..]));
+        let postcode = vec!["code postal".to_owned(), "cp".to_owned()];
+        assert_eq!(named, FilterColumns { postcode, ..FilterColumns::default() });
+    }
+
+    #[test]
     fn a_coordinate_is_a_finite_number() {
         assert_eq!(coordinate(" 46.5 "), Some(46.5));
         assert_eq!(coordinate("-1_000"), Some(-1000.0));
@@ -666,9 +675,8 @@ mod tests {
     fn answers_the_plain_number_only_when_asked() {
         let index = perpignan();
         let geocode = |query, plain_number| {
-            geocode(&index, query, &Filters::default(), None, &Geocoding { plain_number, ..Geocoding::default() })
-                .unwrap()
-                .unwrap()
+            let settings = Settings { plain_number, ..Settings::default() };
+            geocode(&index, query, &Filters::default(), None, settings).unwrap().unwrap()
         };
         let street = geocode("4 BIS RUE CLEMENT MAROT PERPIGNAN", false);
         assert_eq!((street.kind.as_str(), street.housenumber), ("street", None));
@@ -688,9 +696,9 @@ mod tests {
     fn writes_the_scores_unrounded_only_when_asked() {
         let index = perpignan();
         let query = "RUE MARCEL MAROT PERPIGNAN";
-        let geocode = |geocoding| geocode(&index, query, &Filters::default(), None, &geocoding).unwrap().unwrap();
-        let rounded = geocode(Geocoding::default());
-        let unrounded = geocode(Geocoding { round_scores: false, ..Geocoding::default() });
+        let geocode = |settings| geocode(&index, query, &Filters::default(), None, settings).unwrap().unwrap();
+        let rounded = geocode(Settings::default());
+        let unrounded = geocode(Settings { round_scores: false, ..Settings::default() });
         let found = search_with(&index, query, &three()).unwrap();
         assert_eq!((unrounded.score, unrounded.score_next), (found[0].score, Some(found[1].score)));
         assert_ne!(unrounded.score, rounded.score);
@@ -703,8 +711,8 @@ mod tests {
     fn searches_as_many_results_as_asked() {
         let index = perpignan();
         let geocode = |limit| {
-            let geocoding = Geocoding { limit, ..Geocoding::default() };
-            geocode(&index, "RUE MARCEL MAROT PERPIGNAN", &Filters::default(), None, &geocoding).unwrap().unwrap()
+            let settings = Settings { limit, ..Settings::default() };
+            geocode(&index, "RUE MARCEL MAROT PERPIGNAN", &Filters::default(), None, settings).unwrap().unwrap()
         };
         let (one, three) = (geocode(1), geocode(LIMIT));
         assert_eq!(one.id, three.id);

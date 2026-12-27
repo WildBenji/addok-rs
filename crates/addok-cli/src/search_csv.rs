@@ -18,15 +18,16 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use addok_core::document::{Number, Text};
+use addok_core::document::Number;
 use addok_core::reverse::{reverse, reverse_nearest};
 use addok_core::search::{Center, Found};
 use addok_core::index::Index;
 
+use crate::batch::{RESULTS, REVERSE_RESULTS};
 use crate::geocoded::{coordinate as read_coordinate, nearest_radius};
 use crate::geocoded::{
-    FilterColumns, Geocoded, Geocoding, LIMIT, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Warning, geocode,
-    split_housenumber,
+    FilterColumns, Geocoded, LIMIT, MIN_SCORE, PositionColumns, SPLIT_COLUMNS, Settings, Warning,
+    geocode, reversed, split_housenumber,
 };
 use crate::pycsv::{self, Dialect};
 
@@ -38,6 +39,13 @@ pub struct Request {
     pub filename: String,
     /// The other parts' text, by name, in order.
     pub params: HashMap<String, Vec<String>>,
+}
+
+impl Request {
+    /// A parameter given once: its last value.
+    pub fn last(&self, name: &str) -> Option<&str> {
+        self.params.get(name)?.last().map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -65,29 +73,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// addok-csv's `CSV_HEADERS`, then its `CSV_EXTRA_FIELDS`: addok's `FIELDS`
-/// but house numbers, then the BAN's `EXTRA_FIELDS`;
-/// but `result_street`, which addok-csv writes empty, no BAN document having
-/// a street.
-const RESULT_HEADERS: [&str; 16] = [
-    "latitude",
-    "longitude",
-    "result_label",
-    "result_score",
-    "result_score_next",
-    "result_type",
-    "result_id",
-    "result_housenumber",
-    "result_name",
-    "result_postcode",
-    "result_city",
-    "result_context",
-    "result_citycode",
-    "result_oldcitycode",
-    "result_oldcity",
-    "result_district",
-];
-
 /// A switch's value by falcon's true and false strings; none if it is
 /// neither. A blank value is none here, where falcon reads it as true: see
 /// `param_flag`.
@@ -111,7 +96,7 @@ pub fn param_flag(value: &str) -> Option<bool> {
 /// What addok-csv answers to the request.
 pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result<Response, Error> {
     let bad = |title: String| Err(Error::BadRequest(title));
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let (encoding, with_signature, content) = decode(request)?;
     let dialect = dialect(&content, param("delimiter"), param("quote"))?;
     let min_score = match param("min_score") {
@@ -146,11 +131,11 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
         Some(Ok(on)) => on,
         Some(Err(value)) => return bad(format!("Invalid parameter \"round_scores\": {value}")),
     };
-    let geocoding = Geocoding { min_score, postcode_fallback, plain_number, limit, round_scores };
+    let settings = Settings { min_score, postcode_fallback, plain_number, limit, round_scores };
 
     let (dialect, fieldnames, records, columns) = table(request, &content, dialect);
     let filter_columns = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
-    let position_columns = match PositionColumns::named(param("lat").map(String::as_str), param("lon").map(String::as_str)) {
+    let position_columns = match PositionColumns::named(param("lat"), param("lon")) {
         Ok(position_columns) => position_columns,
         Err(title) => return bad(title),
     };
@@ -164,7 +149,11 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
         .filter(|column| named.is_some_and(|names| names.iter().any(|name| name == column)))
         .collect();
     let mut headers = fieldnames.clone();
-    let new = RESULT_HEADERS.iter().chain(&split).filter(|&&header| !fieldnames.iter().any(|name| name == header));
+    // addok-csv's `CSV_HEADERS`, then its `CSV_EXTRA_FIELDS`: addok's `FIELDS`
+    // but house numbers, then the BAN's `EXTRA_FIELDS`; but `result_street`,
+    // which addok-csv writes empty, no BAN document having a street.
+    let results = RESULTS.map(|(name, _)| name);
+    let new = results.iter().chain(&split).filter(|&&header| !fieldnames.iter().any(|name| name == header));
     headers.extend(new.map(|&header| header.to_owned()));
 
     let mut out = String::new();
@@ -184,14 +173,14 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
             Some(Ok(center)) => center,
             Some(Err(title)) => return bad(format!("{title}, row {}", i + 1)),
         };
-        let geocoded = geocode(index, &query, &filters, center, &geocoding).unwrap_or_else(|_| {
+        let geocoded = geocode(index, &query, &filters, center, settings).unwrap_or_else(|_| {
             too_long.push(i + 1);
             None
         });
         let parts = geocoded.as_ref().map(|found| found.housenumber.as_deref().map(split_housenumber).unwrap_or_default());
         let result = geocoded.map(cells);
         let cells = headers.iter().map(|header| {
-            let computed = RESULT_HEADERS.iter().position(|known| known == header);
+            let computed = results.iter().position(|known| known == header);
             let part = SPLIT_COLUMNS.iter().position(|known| known == header).filter(|_| split.contains(&header.as_str()));
             match (&result, computed, &parts, part) {
                 (Some(result), Some(i), _, _) => result[i].as_str(),
@@ -209,26 +198,6 @@ pub fn search_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result
     Ok(response(request, encoding, with_signature, out, warnings))
 }
 
-/// addok-csv's `CSV_REVERSE_HEADERS`, then its `CSV_EXTRA_FIELDS`, but
-/// `result_street`, as on `/search/csv`.
-const REVERSE_HEADERS: [&str; 15] = [
-    "result_latitude",
-    "result_longitude",
-    "result_label",
-    "result_distance",
-    "result_type",
-    "result_id",
-    "result_housenumber",
-    "result_name",
-    "result_postcode",
-    "result_city",
-    "result_context",
-    "result_citycode",
-    "result_oldcitycode",
-    "result_oldcity",
-    "result_district",
-];
-
 /// What addok-csv's `/reverse/csv` answers to the request: the same file
 /// out with the address nearest each row's position, read from its
 /// `latitude` or `lat` column, and its `longitude`, `lon`, `lng` or
@@ -236,17 +205,20 @@ const REVERSE_HEADERS: [&str; 15] = [
 /// leaves it. A latitude python-geohash refuses is refused, naming its
 /// row, where addok-csv fails the whole request.
 pub fn reverse_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Result<Response, Error> {
-    let param = |name: &str| request.params.get(name).and_then(|values| values.last());
+    let param = |name: &str| request.last(name);
     let (encoding, with_signature, content) = decode(request)?;
     let dialect = dialect(&content, param("delimiter"), param("quote"))?;
     let with_bom = with_bom(request)?;
     // Not addok-csv's: the nearest addresses within a radius, asked for.
-    let nearest = nearest_radius(|name| param(name).map(String::as_str)).map_err(Error::BadRequest)?;
+    let nearest = nearest_radius(param).map_err(Error::BadRequest)?;
     let (dialect, fieldnames, records, columns) = table(request, &content, dialect);
     let filter_columns = FilterColumns::named(|name| request.params.get(name).map(Vec::as_slice));
     check_columns(&fieldnames, columns.iter().chain(filter_columns.columns()))?;
     let mut headers = fieldnames.clone();
-    let new = REVERSE_HEADERS.iter().filter(|&&header| !fieldnames.iter().any(|name| name == header));
+    // addok-csv's `CSV_REVERSE_HEADERS`, then its `CSV_EXTRA_FIELDS`, but
+    // `result_street`, as on `/search/csv`.
+    let results = REVERSE_RESULTS.map(|(name, _)| name);
+    let new = results.iter().filter(|&&header| !fieldnames.iter().any(|name| name == header));
     headers.extend(new.map(|&header| header.to_owned()));
 
     let mut out = String::new();
@@ -280,7 +252,7 @@ pub fn reverse_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Resul
         });
         let result = found.as_ref().map(reverse_cells);
         let cells = headers.iter().map(|header| {
-            let computed = REVERSE_HEADERS.iter().position(|known| known == header);
+            let computed = results.iter().position(|known| known == header);
             match (&result, computed) {
                 (Some(result), Some(i)) => result[i].as_str(),
                 _ => value(header),
@@ -291,32 +263,12 @@ pub fn reverse_csv<B: AsRef<[u8]>>(index: &Index<B>, request: &Request) -> Resul
     Ok(response(request, encoding, with_signature, out, Vec::new()))
 }
 
-/// The values a row takes for `REVERSE_HEADERS`, as addok-csv writes them.
-fn reverse_cells(found: &Found) -> [String; 15] {
-    let document = &found.document;
-    let (lat, lon) = match &found.housenumber {
-        Some(number) => (Some(number.lat), Some(number.lon)),
-        None => (document.lat, document.lon),
-    };
-    let number = |number: Option<Number>| number.as_ref().map_or(String::new(), python_number);
-    let text = |text: &Text| text.first().unwrap_or_default().to_owned();
-    [
-        number(lat),
-        number(lon),
-        found.label().to_owned(),
-        (found.distance.unwrap_or_default() as i64).to_string(),
-        found.kind().to_owned(),
-        found.id().to_owned(),
-        found.housenumber.as_ref().map_or(String::new(), |number| number.number.clone()),
-        text(&document.name),
-        text(&document.postcode),
-        text(&document.city),
-        text(&document.context),
-        text(&document.citycode),
-        text(&document.oldcitycode),
-        text(&document.oldcity),
-        text(&document.district),
-    ]
+/// The values a row takes for `REVERSE_RESULTS`, as addok-csv writes them:
+/// `cells`, the distance in place of the two scores.
+fn reverse_cells(found: &Found) -> Vec<String> {
+    let mut cells = Vec::from(cells(reversed(found)));
+    cells.splice(3..5, [(found.distance.unwrap_or_default() as i64).to_string()]);
+    cells
 }
 
 /// The request's file decoded as addok-csv decodes it: its encoding,
@@ -324,7 +276,7 @@ fn reverse_cells(found: &Found) -> [String; 15] {
 /// RFC 4180's.
 fn decode(request: &Request) -> Result<(&str, bool, String), Error> {
     let bad = |title: String| Err(Error::BadRequest(title));
-    let encoding = request.params.get("encoding").and_then(|values| values.last()).map_or("utf-8-sig", String::as_str);
+    let encoding = request.last("encoding").unwrap_or("utf-8-sig");
     let with_signature = match encoding.to_lowercase().replace('-', "_").as_str() {
         "utf_8" | "utf8" | "u8" | "utf" => false,
         "utf_8_sig" | "utf8_sig" => true,
@@ -346,7 +298,7 @@ fn decode(request: &Request) -> Result<(&str, bool, String), Error> {
 
 /// `with_bom`, as falcon reads it for addok-csv.
 fn with_bom(request: &Request) -> Result<bool, Error> {
-    match request.params.get("with_bom").and_then(|values| values.last()).map(|value| param_flag(value).ok_or(value)) {
+    match request.last("with_bom").map(|value| param_flag(value).ok_or(value)) {
         None => Ok(false),
         Some(Ok(on)) => Ok(on),
         Some(Err(value)) => Err(Error::BadRequest(format!("Invalid parameter \"with_bom\": {value}"))),
@@ -358,7 +310,7 @@ fn with_bom(request: &Request) -> Result<bool, Error> {
 /// for, all of them if none.
 fn table(request: &Request, content: &str, dialect: Dialect) -> (Dialect, Vec<String>, Vec<Vec<String>>, Vec<String>) {
     let requested = request.params.get("columns").filter(|columns| !columns.is_empty());
-    let quote = request.params.get("quote").and_then(|values| values.last()).and_then(|quote| quote.chars().next());
+    let quote = request.last("quote").and_then(|quote| quote.chars().next());
     let (dialect, records) = read(content, dialect, requested, quote);
     let mut records = records.into_iter();
     let fieldnames = records.next().unwrap_or_default();
@@ -400,7 +352,7 @@ fn response(request: &Request, encoding: &str, with_signature: bool, out: String
 /// addok-csv's `compute_dialect`: Python's sniffed dialect, or the Unix
 /// one, quotes doubled, with the request's delimiter and quote; a one-column
 /// file gets a delimiter the file does not hold.
-fn dialect(content: &str, delimiter: Option<&String>, quote: Option<&String>) -> Result<Dialect, Error> {
+fn dialect(content: &str, delimiter: Option<&str>, quote: Option<&str>) -> Result<Dialect, Error> {
     let mut dialect = pycsv::sniff(content).unwrap_or_else(Dialect::unix);
     let one = |name: &str, value: &str| {
         let mut chars = value.chars();
@@ -465,7 +417,7 @@ fn read(
     fixed.unwrap_or((dialect, records))
 }
 
-/// The values a row takes for `RESULT_HEADERS`, as addok-csv writes them.
+/// The values a row takes for `RESULTS`, as addok-csv writes them.
 fn cells(geocoded: Geocoded) -> [String; 16] {
     let number = |number: Option<Number>| number.as_ref().map_or(String::new(), python_number);
     [
@@ -655,6 +607,28 @@ mod tests {
         assert_eq!(answer(Some("off")), Ok(false));
         assert_eq!(answer(None), Ok(false));
         assert!(answer(Some("maybe")).is_err());
+    }
+
+    #[test]
+    fn writes_each_result_column() {
+        use addok_core::document::Document;
+        use addok_core::index::{AlignedBytes, write};
+        // Every field its own value, so that none passes for another.
+        let line = r#"{"id":"75101_8635","banId":null,"name":"Rue Saint-Honoré","postcode":"75001","citycode":["75101","75056"],"oldcitycode":"75999","lon":2.3377,"lat":48.8629,"x":0,"y":0,"city":["Paris"],"oldcity":"Lutèce","district":"Paris 1er Arrondissement","context":"75, Paris, Île-de-France","type":"street","importance":0.8,"housenumbers":{"7C":{"id":"75101_8635_00007_c","banId":null,"x":0,"y":0,"lon":2.3441,"lat":48.8604}}}"#;
+        let mut bytes = AlignedBytes::default();
+        write([Document::from_ndjson(line).unwrap()], &mut bytes).unwrap();
+        let index = Index::open(bytes).unwrap();
+        let params = HashMap::from([("encoding".to_owned(), vec!["utf-8".to_owned()])]);
+        let csv = "q;n\n7 c rue saint honore 75001 paris;1\nzzz;2\n";
+        let request = Request { data: csv.into(), filename: "a.csv".into(), params };
+        let expected = "q;n;latitude;longitude;result_label;result_score;result_score_next;result_type;result_id;\
+            result_housenumber;result_name;result_postcode;result_city;result_context;result_citycode;\
+            result_oldcitycode;result_oldcity;result_district\r\n\
+            7 c rue saint honore 75001 paris;1;48.8604;2.3441;7C Rue Saint-Honoré 75001 Paris;0.85;0;housenumber;\
+            75101_8635_00007_c;7C;Rue Saint-Honoré;75001;Paris;75, Paris, Île-de-France;75101;75999;Lutèce;\
+            Paris 1er Arrondissement\r\n\
+            zzz;2;;;;;;;;;;;;;;;;\r\n";
+        assert_eq!(String::from_utf8(search_csv(&index, &request).unwrap().body).unwrap(), expected);
     }
 
     #[test]

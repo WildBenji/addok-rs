@@ -2,11 +2,12 @@
 //! down to its address, gluing ordinals to their number ("12 bis" becomes
 //! "12b"), and flagging the house number. MIT, see LICENSE-addok.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
-use super::Token;
+use super::{Token, replace_each};
 
 /// Street types, addok-france's `TYPES`.
 const TYPES: &[&str] = &[
@@ -153,11 +154,7 @@ pub(super) fn extract_address(query: &str) -> &str {
 /// `clean_query`: strips what postal addresses carry besides the address
 /// (BP, CS, CEDEX, floors, "lieu-dit"), and spells out "s/" and "s/s".
 pub(super) fn clean_query(query: &str) -> String {
-    let mut query = query.to_owned();
-    for (pattern, replacement) in CLEAN_COMPILED.iter() {
-        query = pattern.replace_all(&query, *replacement).into_owned();
-    }
-    strip(&query).to_owned()
+    strip(&replace_each(&CLEAN_COMPILED, query)).to_owned()
 }
 
 /// Python's `str.strip()`: Unicode whitespace, and the separators U+001C to
@@ -167,8 +164,8 @@ fn strip(text: &str) -> &str {
 }
 
 /// `remove_leading_zeros`: "0003" becomes "3"; a postcode keeps its zero.
-pub(super) fn remove_leading_zeros(query: &str) -> String {
-    LEADING_ZEROS.replace_all(query, "${1}").into_owned()
+pub(super) fn remove_leading_zeros(query: &str) -> Cow<'_, str> {
+    LEADING_ZEROS.replace_all(query, "${1}")
 }
 
 /// Python's `str.isdigit()` on a normalized token, ASCII by then.

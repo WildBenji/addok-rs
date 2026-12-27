@@ -103,3 +103,53 @@ fn schema() -> Arc<Schema> {
     let fields = COLUMNS.iter().chain([&BAN_ID]).map(|&name| Field::new(name, kind(name), true));
     Arc::new(Schema::new(fields.collect::<Vec<_>>()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batch::{Format, Options, geocode_table, read};
+    use crate::geocoded::{FilterColumns, Settings};
+    use addok_core::index::{AlignedBytes, NumberTable, write_with_number_fields};
+
+    #[test]
+    fn writes_each_house_number_as_batch_answers_it() {
+        // The index holds the second street first, for its importance, and
+        // `12bis` before `4`, for its token: neither is the order of the ids.
+        let lines = [
+            r#"{"id":"01002_0110","banId":null,"name":"Montee de la Foret","postcode":"01640","citycode":["01002"],"oldcitycode":"01999","lon":5.421924,"lat":46.007342,"x":0,"y":0,"city":["L'Abergement-de-Varey"],"oldcity":"Varey","context":"01, Ain, Auvergne-Rhône-Alpes","type":"street","importance":0.3672,"housenumbers":{"4":{"id":"01002_0110_00004","banId":null,"x":0,"y":0,"lon":5.423167,"lat":46.006992},"12B":{"id":"01002_0110_00012_b","banId":null,"x":0,"y":0,"lon":5.5,"lat":46.5},"12bis":{"id":"01002_0110_00012_bis","banId":"f6f6b2c3-1d5e-4b9a-8f7e-0123456789ab","x":0,"y":0,"lon":5.4231,"lat":46.007}}}"#,
+            r#"{"id":"75101_8635","banId":null,"name":"Rue Saint-Honoré","postcode":"75001","citycode":["75101","75056"],"oldcitycode":null,"lon":2.3377,"lat":48.8629,"x":0,"y":0,"city":["Paris"],"oldcity":null,"district":"Paris 1er Arrondissement","context":"75, Paris, Île-de-France","type":"street","importance":0.8,"housenumbers":{"7C":{"id":"75101_8635_00007_c","banId":null,"x":0,"y":0,"lon":2.3441,"lat":48.8604}}}"#,
+        ];
+        let documents = lines.map(|line| Document::from_ndjson(line).unwrap());
+        // A former commune of its own, not its street's.
+        let mut numbers = NumberTable::default();
+        numbers.insert("01002_0110_00012_bis", "01998", "Arandas");
+        let mut bytes = AlignedBytes::default();
+        write_with_number_fields(documents, &numbers, &mut bytes).unwrap();
+        let index = Index::open(bytes).unwrap();
+
+        // By id, and `12B` left out: search answers `12bis` for both.
+        let csv = "q\n4 montee de la foret 01640\n12 bis montee de la foret 01640\n7 c rue saint honore 75001\n";
+        let table = read(csv.into(), Format::Csv { delimiter: ';' }).unwrap();
+        let options = Options {
+            columns: Vec::new(),
+            settings: Settings::default(),
+            threads: 1,
+            result_columns: SPLIT_COLUMNS.map(str::to_owned).to_vec(),
+            filters: FilterColumns::default(),
+            position: None,
+        };
+        let (answered, _) = geocode_table(&index, &table, &options).unwrap();
+
+        let mut file = Vec::new();
+        assert_eq!(export(&index, &mut file).unwrap(), 3);
+        let exported = read(file, Format::Parquet).unwrap();
+        for name in COLUMNS {
+            let column = exported.column_by_name(name).unwrap();
+            assert_eq!(column, answered.column_by_name(name).unwrap(), "{name}");
+            // Equal, but not for being empty.
+            assert!(column.null_count() < 3, "{name}");
+        }
+        let ban_ids: ArrayRef = Arc::new(StringArray::from(vec![None, Some("f6f6b2c3-1d5e-4b9a-8f7e-0123456789ab"), None]));
+        assert_eq!(exported.column_by_name(BAN_ID), Some(&ban_ids));
+    }
+}

@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
+use super::replace_each;
+
 /// addok-fr's `RULES`, in its order and verbatim but for the replacement
 /// syntax (`${1}` for `\1`) and one rule, with its comments.
 const RULES: [(&str, &str); 38] = [
@@ -89,11 +91,7 @@ pub(super) fn phonemicize(word: &str) -> String {
 }
 
 fn apply_rules(word: &str) -> String {
-    let mut word = word.to_owned();
-    for (rule, replacement) in COMPILED.iter() {
-        word = rule.replace_all(&word, *replacement).into_owned();
-    }
-    word
+    replace_each(&COMPILED, word).into_owned()
 }
 
 /// addok's `load_synonyms` over addok-fr's file: every comma-separated form

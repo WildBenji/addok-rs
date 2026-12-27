@@ -90,11 +90,16 @@ fn ranked(candidates: &mut [Candidate]) {
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.doc.cmp(&b.doc)));
 }
 
+/// The latitude past which `reverse_nearest` answers nothing: cells narrow
+/// to nothing at the poles, where rings of them never reach the radius. The
+/// BAN's nearest to a pole is La Terre-Adélie, at -75.637.
+const NEAREST_LATITUDE_MAX: f64 = 80.0;
+
 /// The `limit` documents nearest the position within `radius_m` metres,
 /// best first, each as `reverse` makes it: rings of cells explored outward
 /// until no document left unexplored can come closer than those found.
 /// The same answer as `reverse` where its cells hold the nearest; others
-/// where they do not, or hold nothing.
+/// where they do not, or hold nothing. None past `NEAREST_LATITUDE_MAX`.
 pub fn reverse_nearest<B: AsRef<[u8]>>(
     index: &Index<B>,
     center: Center,
@@ -102,6 +107,9 @@ pub fn reverse_nearest<B: AsRef<[u8]>>(
     filters: &Filters,
     radius_m: f64,
 ) -> Vec<Found> {
+    if center.lat.abs() > NEAREST_LATITUDE_MAX {
+        return Vec::new();
+    }
     let Some(cell) = geohash::encode(center.lat, center.lon).filter(|_| limit > 0) else {
         return Vec::new();
     };
@@ -218,12 +226,14 @@ mod tests {
     use crate::index::{AlignedBytes, write};
 
     /// A municipality and one of its streets, with house numbers 2 and 4,
-    /// and a street of another commune 200 km away.
+    /// a street of another commune 200 km away, and the BAN's southernmost
+    /// document.
     fn index() -> Index<AlignedBytes> {
         let lines = [
             r#"{"id":"01002","banId":null,"type":"municipality","name":"L'Abergement-de-Varey","postcode":["01640"],"citycode":"01002","x":0,"y":0,"lon":5.420189,"lat":46.008573,"population":270,"city":"L'Abergement-de-Varey","context":"01, Ain","importance":0.22554}"#,
             r#"{"id":"01002_0110","banId":null,"name":"Montee de la Foret","postcode":"01640","citycode":["01002"],"oldcitycode":null,"lon":5.421924,"lat":46.007342,"x":0,"y":0,"city":["L'Abergement-de-Varey"],"oldcity":null,"context":"01, Ain","type":"street","importance":0.3672,"housenumbers":{"2":{"id":"01002_0110_00002","banId":null,"x":0,"y":0,"lon":5.4232,"lat":46.0068},"4":{"id":"01002_0110_00004","banId":null,"x":0,"y":0,"lon":5.4226,"lat":46.0071}}}"#,
             r#"{"id":"69381_0001","banId":null,"name":"Rue Lima","postcode":"69001","citycode":"69381","lon":4.83,"lat":45.76,"x":0,"y":0,"city":"Lyon","context":"69, Rhône","type":"street","importance":0.5}"#,
+            r#"{"id":"98414","banId":null,"type":"municipality","name":"La Terre-Adélie","citycode":"98414","lon":139,"lat":-75.637,"city":"La Terre-Adélie","context":"984, Terres australes et antarctiques françaises","importance":0}"#,
         ];
         let mut bytes = AlignedBytes::default();
         write(lines.map(|line| Document::from_ndjson(line).unwrap()), &mut bytes).unwrap();
@@ -284,6 +294,13 @@ mod tests {
         // Lyon is 100 km off: past any radius asked here.
         assert_eq!(reverse_nearest(&index, far, 5, &none, 5000.0).len(), 2);
         assert!(reverse_nearest(&index, far, 0, &none, 5000.0).is_empty());
+        // As far south as the BAN goes, 1.4 km off its document.
+        let south = Center { lat: -75.65, lon: 139.0 };
+        assert_eq!(ids(&reverse_nearest(&index, south, 1, &none, 5000.0)), ["98414"]);
+        // Near the poles, nothing, rather than rings without end.
+        for lat in [89.5, -89.5, 88.9, -90.0] {
+            assert!(reverse_nearest(&index, Center { lat, lon: 0.0 }, 1, &none, 10_000.0).is_empty());
+        }
     }
 
     #[test]

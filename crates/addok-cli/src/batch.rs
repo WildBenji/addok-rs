@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use addok_core::document::{Document, Number, Text};
+use addok_core::document::Number;
 use addok_core::index::Index;
 use addok_core::reverse::{reverse, reverse_nearest};
 use addok_core::search::{Center, Found};
@@ -26,8 +26,8 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 
 use crate::geocoded::{
-    FilterColumns, Geocoded, Geocoding, PositionColumns, SPLIT_COLUMNS, Warning, coordinate, geocode,
-    split_housenumber,
+    FilterColumns, Geocoded, PositionColumns, SPLIT_COLUMNS, Settings, Warning, coordinate, geocode,
+    reversed, split_housenumber,
 };
 use crate::pycsv::{self, Dialect};
 
@@ -80,8 +80,7 @@ impl Format {
 pub struct Options {
     /// The columns a row's query joins, in order: all of them if none.
     pub columns: Vec<String>,
-    /// How each row is searched and its answer written.
-    pub geocoding: Geocoding,
+    pub settings: Settings,
     /// Threads to geocode on, each taking 1,000 consecutive rows at a time.
     pub threads: usize,
     /// The result columns asked for besides the default ones: those of
@@ -232,7 +231,7 @@ pub fn geocode_table<B: AsRef<[u8]> + Sync>(
     };
 
     let geocoded = in_blocks(table.num_rows(), options.threads, |row| {
-        geocode(index, &query(row), &filters(row), centers[row], &options.geocoding)
+        geocode(index, &query(row), &filters(row), centers[row], options.settings)
     });
     let too_long: Vec<usize> = (1..).zip(&geocoded).filter(|(_, geocoded)| geocoded.is_err()).map(|(row, _)| row).collect();
     let rows: Vec<Option<Geocoded>> = geocoded.into_iter().map(|geocoded| geocoded.ok().flatten()).collect();
@@ -262,7 +261,7 @@ pub(crate) fn split_columns(rows: &[Option<Geocoded>]) -> [ArrayRef; 3] {
 
 /// The reverse result columns, in order, as `/reverse/csv` writes them,
 /// typed.
-const REVERSE_RESULTS: [(&str, DataType); 15] = [
+pub(crate) const REVERSE_RESULTS: [(&str, DataType); 15] = [
     ("result_latitude", DataType::Float64),
     ("result_longitude", DataType::Float64),
     ("result_label", DataType::Utf8),
@@ -339,36 +338,15 @@ fn coordinates(table: &RecordBatch, name: &str) -> Result<Vec<Option<f64>>, Erro
     Ok(text.iter().map(|value| value.and_then(coordinate)).collect())
 }
 
-/// The reverse result columns of these rows, in `REVERSE_RESULTS`' order.
+/// The reverse result columns of these rows, in `REVERSE_RESULTS`' order:
+/// `result_columns`, the distance in place of the two scores.
 fn reverse_columns(rows: &[Option<Found>]) -> Vec<ArrayRef> {
-    let float = |value: &dyn Fn(&Found) -> Option<f64>| -> ArrayRef {
-        Arc::new(rows.iter().map(|row| row.as_ref().and_then(value)).collect::<Float64Array>())
-    };
-    let text = |value: &dyn Fn(&Found) -> Option<String>| -> ArrayRef {
-        Arc::new(rows.iter().map(|row| row.as_ref().and_then(value)).collect::<StringArray>())
-    };
-    let position = |found: &Found| match &found.housenumber {
-        Some(number) => (Some(number.lat), Some(number.lon)),
-        None => (found.document.lat, found.document.lon),
-    };
-    let field = |field: fn(&Document) -> &Text| move |found: &Found| field(&found.document).first().map(str::to_owned);
-    vec![
-        float(&|found| position(found).0.map(Number::value)),
-        float(&|found| position(found).1.map(Number::value)),
-        text(&|found| Some(found.label().to_owned())),
-        Arc::new(rows.iter().map(|row| row.as_ref().and_then(|found| found.distance).map(|distance| distance as i64)).collect::<Int64Array>()),
-        text(&|found| Some(found.kind().to_owned())),
-        text(&|found| Some(found.id().to_owned())),
-        text(&|found| found.housenumber.as_ref().map(|number| number.number.clone())),
-        text(&field(|document| &document.name)),
-        text(&field(|document| &document.postcode)),
-        text(&field(|document| &document.city)),
-        text(&field(|document| &document.context)),
-        text(&field(|document| &document.citycode)),
-        text(&field(|document| &document.oldcitycode)),
-        text(&field(|document| &document.oldcity)),
-        text(&field(|document| &document.district)),
-    ]
+    let distances = rows.iter().map(|row| row.as_ref().and_then(|found| found.distance).map(|distance| distance as i64));
+    let distances: ArrayRef = Arc::new(distances.collect::<Int64Array>());
+    let answers: Vec<Option<Geocoded>> = rows.iter().map(|row| row.as_ref().map(reversed)).collect();
+    let mut columns = result_columns(&answers);
+    columns.splice(3..5, [distances]);
+    columns
 }
 
 /// `f` of each row, in order, computed on `threads` threads, each taking
@@ -509,6 +487,7 @@ fn dialect(delimiter: char) -> Dialect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search_csv::{Request, reverse_csv};
     use addok_core::document::Document;
     use addok_core::index::{AlignedBytes, write as write_index};
     use arrow::array::{Float64Array, Int64Array};
@@ -529,7 +508,7 @@ mod tests {
     fn options(columns: &[&str]) -> Options {
         Options {
             columns: columns.iter().map(|&column| column.to_owned()).collect(),
-            geocoding: Geocoding::default(),
+            settings: Settings::default(),
             threads: 2,
             result_columns: Vec::new(),
             filters: FilterColumns::default(),
@@ -678,6 +657,32 @@ mod tests {
         let found = reverse_table(&index(), &table, &nearest).unwrap();
         let labels = found.column_by_name("result_label").unwrap().as_any().downcast_ref::<StringArray>().unwrap().clone();
         assert!(!labels.is_null(3));
+    }
+
+    #[test]
+    fn writes_each_reverse_column_as_reverse_csv_does() {
+        // Every field its own value, so that none passes for another.
+        let line = r#"{"id":"75101_8635","banId":null,"name":"Rue Saint-Honoré","postcode":"75001","citycode":["75101","75056"],"oldcitycode":"75999","lon":2.3377,"lat":48.8629,"x":0,"y":0,"city":["Paris"],"oldcity":"Lutèce","district":"Paris 1er Arrondissement","context":"75, Paris, Île-de-France","type":"street","importance":0.8,"housenumbers":{"7C":{"id":"75101_8635_00007_c","banId":null,"x":0,"y":0,"lon":2.3441,"lat":48.8604}}}"#;
+        let mut bytes = AlignedBytes::default();
+        write_index([Document::from_ndjson(line).unwrap()], &mut bytes).unwrap();
+        let index = Index::open(bytes).unwrap();
+        // Beside the number, then on the street.
+        let csv = "lat;lon\n48.8605;2.3441\n48.8629;2.3377\n";
+        let expected = "lat;lon;result_latitude;result_longitude;result_label;result_distance;result_type;result_id;\
+            result_housenumber;result_name;result_postcode;result_city;result_context;result_citycode;\
+            result_oldcitycode;result_oldcity;result_district\n\
+            48.8605;2.3441;48.8604;2.3441;7C Rue Saint-Honoré 75001 Paris;11;housenumber;75101_8635_00007_c;7C;\
+            Rue Saint-Honoré;75001;Paris;75, Paris, Île-de-France;75101;75999;Lutèce;Paris 1er Arrondissement\n\
+            48.8629;2.3377;48.8629;2.3377;Rue Saint-Honoré 75001 Paris;0;street;75101_8635;;\
+            Rue Saint-Honoré;75001;Paris;75, Paris, Île-de-France;75101;75999;Lutèce;Paris 1er Arrondissement\n";
+        let format = Format::Csv { delimiter: ';' };
+        let table = read(csv.into(), format).unwrap();
+        let found = reverse_table(&index, &table, &reverse_options()).unwrap();
+        assert_eq!(String::from_utf8(write(&found, format).unwrap()).unwrap(), expected);
+        let params = HashMap::from([("encoding".to_owned(), vec!["utf-8".to_owned()])]);
+        let request = Request { data: csv.into(), filename: "a.csv".into(), params };
+        let response = reverse_csv(&index, &request).unwrap();
+        assert_eq!(String::from_utf8(response.body).unwrap().replace('\r', ""), expected);
     }
 
     #[test]
