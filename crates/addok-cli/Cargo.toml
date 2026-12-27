@@ -20,3 +20,9 @@ memmap2 = "0.9.11"
 parquet = "60.0.0"
 serde_json = "1.0.151"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+
+# Measured on a Mac, rows/s: +12% on 1 core, +35% on 14, whose peak memory
+# goes from 370 to 575 MB. On Linux only +3 to 8%, for up to twice the
+# memory: the image keeps glibc's allocator.
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }

@@ -23,6 +23,10 @@ use addok_core::index::{Index, NumberTable, OpenError, write_with_number_fields}
 use flate2::read::MultiGzDecoder;
 use memmap2::Mmap;
 
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const USAGE: &str = "\
 usage:
   addok-cli build <ndjson[.gz]> <index> [--numbers <csv[.gz]>]
