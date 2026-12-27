@@ -7,6 +7,10 @@
 mod fr;
 mod france;
 
+use std::borrow::Cow;
+
+use fancy_regex::Regex;
+
 /// A query's token, with what search reads from it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -87,6 +91,17 @@ fn tokenize(text: &str) -> Vec<Token> {
         position: vec![rank],
     });
     tokens.collect()
+}
+
+/// The text through each rule in turn, copied only by those that match.
+fn replace_each<'t>(rules: &[(Regex, &str)], text: &'t str) -> Cow<'t, str> {
+    let mut text = Cow::Borrowed(text);
+    for (pattern, replacement) in rules {
+        if let Cow::Owned(replaced) = pattern.replace_all(&text, *replacement) {
+            text = Cow::Owned(replaced);
+        }
+    }
+    text
 }
 
 /// Python's `\w`: letters, numbers and `_`.
