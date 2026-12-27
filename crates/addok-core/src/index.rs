@@ -519,11 +519,6 @@ impl<B: AsRef<[u8]>> Index<B> {
         }
     }
 
-    /// How many cells documents lie in.
-    pub fn geohash_cells(&self) -> usize {
-        self.array::<u64>(Kind::GeohashCells).len()
-    }
-
     /// The documents a filter holds, ascending, addok's `f|<name>|<value>`.
     pub fn filter(&self, name: &str, value: &str) -> &[DocId] {
         let keys = self.strings(Kind::FilterKeys, Kind::FilterKeyOffsets);

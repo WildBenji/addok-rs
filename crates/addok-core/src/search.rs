@@ -233,32 +233,7 @@ pub fn search<B: AsRef<[u8]>>(
     query: &str,
     limit: usize,
 ) -> Result<Vec<Found>, QueryTooLong> {
-    search_filtered(index, query, limit, &Filters::default())
-}
-
-/// `search`, keeping only the documents the filters hold: addok's
-/// `search(q, autocomplete=False, limit=limit, **filters)`.
-pub fn search_filtered<B: AsRef<[u8]>>(
-    index: &Index<B>,
-    query: &str,
-    limit: usize,
-    filters: &Filters,
-) -> Result<Vec<Found>, QueryTooLong> {
-    let options = Options { limit, filters: filters.clone(), ..Options::default() };
-    search_with(index, query, &options)
-}
-
-/// `search_filtered`, the query's last word taken as the start of one:
-/// addok's `search(q, autocomplete=True, limit=limit, **filters)`, its
-/// `/search` by default.
-pub fn search_autocomplete<B: AsRef<[u8]>>(
-    index: &Index<B>,
-    query: &str,
-    limit: usize,
-    filters: &Filters,
-) -> Result<Vec<Found>, QueryTooLong> {
-    let options = Options { limit, autocomplete: true, filters: filters.clone(), center: None };
-    search_with(index, query, &options)
+    search_with(index, query, &Options { limit, ..Options::default() })
 }
 
 /// addok's `search(q, limit=…, autocomplete=…, lat=…, lon=…, **filters)`.
@@ -311,97 +286,6 @@ pub fn plain_number<B: AsRef<[u8]>>(
     );
     let labels = pieces.iter().map(|label| label.join(" ")).collect();
     Ok(Some(Found { document, housenumber: Some(housenumber), labels, ..found.clone() }))
-}
-
-/// What a search did, for explaining an answer that differs from
-/// addok's.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Trace {
-    /// Its steps, worded as addok's `Search(verbose=True)` logs them, so
-    /// that the two compare line by line.
-    pub steps: Vec<String>,
-    /// The documents its cuts kept or dropped among equal scores, ascending:
-    /// where addok-rs's tie-break and addok's part.
-    pub tied: Vec<DocId>,
-}
-
-/// The orders search sets where addok's follow its build or its
-/// hash seed: which of the documents tied at a cut it keeps
-/// (Redis keeps those its internal ids, numbered as the build goes, rank
-/// first), in which order it groups tokens into relations (addok, in
-/// a Python set's), and in which order it tries the words of equal score
-/// that autocomplete finds (addok, in a Lua sort's, unstable, of a Redis
-/// set's). `search` keeps the default.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Order {
-    /// Keep the highest document numbers of a tie group, not the lowest.
-    pub ties_reversed: bool,
-    /// The order to take tokens in when grouping them into relations, by
-    /// their words: the one addok's set took, say. Those it leaves out come
-    /// after, by bytes; all of them when it is empty.
-    pub tokens: Vec<String>,
-    /// The order to try autocomplete's words of equal score in, by their
-    /// words: the one addok's Lua sort returned, say. Those it leaves out
-    /// come after, by bytes; all of them when it is empty.
-    pub candidates: Vec<String>,
-}
-
-/// `search_with` in the order given, and its trace.
-pub fn search_traced<B: AsRef<[u8]>>(
-    index: &Index<B>,
-    query: &str,
-    options: &Options,
-    order: &Order,
-) -> Result<(Vec<Found>, Trace), QueryTooLong> {
-    let filters = &options.filters;
-    let mut helper = Helper::new(index, query, options)?;
-    helper.order = order.clone();
-    helper.trace = Some(Tracing::default());
-    helper.debug(|h| format!("Taken tokens: {}", tokens(&h.meaningful)));
-    helper.debug(|h| format!("Common tokens: {}", tokens(&h.common)));
-    helper.debug(|h| format!("Housenumbers token: {}", h.housenumber));
-    helper.debug(|h| format!("Not found tokens: {}", tokens(&h.not_found)));
-    helper.debug(|_| format!("Filters: {filters:?}"));
-    helper.collect();
-    let tracing = helper.trace.take().unwrap_or_default();
-    let mut tied: Vec<DocId> = tracing.tied.into_iter().collect();
-    tied.sort_unstable();
-    Ok((
-        helper.render(),
-        Trace {
-            steps: tracing.steps,
-            tied,
-        },
-    ))
-}
-
-/// A collector, by its name in addok.
-type Collector<'i, B> = (&'static str, fn(&mut Helper<'i, B>) -> bool);
-
-/// A trace being made.
-#[derive(Default)]
-struct Tracing {
-    steps: Vec<String>,
-    tied: HashSet<DocId>,
-}
-
-/// Tokens as addok logs them.
-fn tokens(tokens: &[Token]) -> String {
-    let tokens: Vec<String> = tokens
-        .iter()
-        .map(|token| format!("<Token {}>", token.value))
-        .collect();
-    format!("[{}]", tokens.join(", "))
-}
-
-/// Keys as addok logs them.
-fn keys(keys: &[String]) -> String {
-    let key = |key: &String| match is_word(key) {
-        true => format!("'w|{key}'"),
-        false => format!("'{key}'"),
-    };
-    let keys: Vec<String> = keys.iter().map(key).collect();
-    format!("[{}]", keys.join(", "))
 }
 
 /// A query's token, with what search knows of it.
@@ -474,8 +358,6 @@ struct Helper<'i, B> {
     /// The documents of the cells around it, `GEOHASH_KEY` among the keys,
     /// once computed: none when there is no position, or no document near.
     geohash: Option<Option<Rc<[DocId]>>>,
-    order: Order,
-    trace: Option<Tracing>,
 }
 
 impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
@@ -552,65 +434,27 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             autocomplete: options.autocomplete,
             center: options.center,
             geohash: None,
-            order: Order::default(),
-            trace: None,
         })
-    }
-
-    /// A step of the trace, when tracing.
-    fn debug(&mut self, step: impl FnOnce(&Self) -> String) {
-        if self.trace.is_none() {
-            return;
-        }
-        let step = step(self);
-        if let Some(trace) = &mut self.trace {
-            trace.steps.push(step);
-        }
     }
 
     /// addok's `RESULTS_COLLECTORS`, in order, until one says it is done.
     fn collect(&mut self) {
-        let collectors: [Collector<'i, B>; 13] = [
-            (
-                "ONLY_COMMONS_BUT_GEOHASH_TRY_AUTOCOMPLETE_COLLECTOR",
-                Self::only_commons_but_geohash_try_autocomplete,
-            ),
-            (
-                "NO_TOKENS_BUT_HOUSENUMBERS_AND_GEOHASH",
-                Self::no_tokens_but_housenumbers_and_geohash,
-            ),
-            ("NO_AVAILABLE_TOKENS_ABORT", Self::no_available_tokens_abort),
-            ("ONLY_COMMONS", Self::only_commons_collector),
-            (
-                "NO_MEANINGFUL_BUT_COMMON_TRY_AUTOCOMPLETE_COLLECTOR",
-                Self::no_meaningful_but_common_try_autocomplete,
-            ),
-            (
-                "ONLY_COMMONS_TRY_AUTOCOMPLETE_COLLECTOR",
-                Self::only_commons_try_autocomplete,
-            ),
-            ("BUCKET_WITH_MEANINGFUL", Self::bucket_with_meaningful),
-            ("REDUCE_WITH_OTHER_COMMONS", Self::reduce_with_other_commons),
-            (
-                "ENSURE_GEOHASH_RESULTS_ARE_INCLUDED_IF_CENTER_IS_GIVEN",
-                Self::ensure_geohash_results_are_included_if_center_is_given,
-            ),
-            (
-                "AUTOCOMPLETE_MEANINGFUL_COLLECTOR",
-                Self::autocomplete_meaningful,
-            ),
-            ("FUZZY_COLLECTOR", Self::fuzzy),
-            (
-                "EXTEND_RESULTS_EXTRAPOLING_RELATIONS",
-                Self::extend_results_extrapoling_relations,
-            ),
-            (
-                "EXTEND_RESULTS_REDUCING_TOKENS",
-                Self::extend_results_reducing_tokens,
-            ),
+        let collectors: [fn(&mut Self) -> bool; 13] = [
+            Self::only_commons_but_geohash_try_autocomplete,
+            Self::no_tokens_but_housenumbers_and_geohash,
+            Self::no_available_tokens_abort,
+            Self::only_commons_collector,
+            Self::no_meaningful_but_common_try_autocomplete,
+            Self::only_commons_try_autocomplete,
+            Self::bucket_with_meaningful,
+            Self::reduce_with_other_commons,
+            Self::ensure_geohash_results_are_included_if_center_is_given,
+            Self::autocomplete_meaningful,
+            Self::fuzzy,
+            Self::extend_results_extrapoling_relations,
+            Self::extend_results_reducing_tokens,
         ];
-        for (name, collector) in collectors {
-            self.debug(|_| format!("** {name} **"));
+        for collector in collectors {
             if collector(self) {
                 break;
             }
@@ -641,10 +485,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             self.geohash = Some(cell.and_then(|cell| {
                 let lists: Vec<&[DocId]> = geohash::expand(cell).into_iter().map(|cell| self.index.geohash(cell)).collect();
                 let docs = postings::union_sets(&lists);
-                self.debug(|_| match docs.is_empty() {
-                    true => "Empty geohash key".to_owned(),
-                    false => format!("Computed geohash key gx|{}", geohash::text(cell)),
-                });
                 (!docs.is_empty()).then(|| docs.into())
             }));
         }
@@ -689,7 +529,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         if self.bucket_empty() || self.bucket_overflow() || self.bucket.len() > BUCKET_MIN {
             return false;
         }
-        self.debug(|_| "Checking cream.".to_owned());
         self.convert();
         self.cream() > 0
     }
@@ -699,7 +538,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
     /// filters' key joins them, in the caller's list too: addok extends the
     /// list it is handed, and the collectors that hand it `helper.keys` keep
     /// the filter key there, which then reaches fuzzy's pair lookups.
-    fn intersect(&mut self, keys: &mut Vec<String>, limit: i64) -> Vec<DocId> {
+    fn intersect(&self, keys: &mut Vec<String>, limit: i64) -> Vec<DocId> {
         let index = self.index;
         if keys.is_empty() {
             return Vec::new();
@@ -741,27 +580,8 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
                 None => return Vec::new(),
             }
         }
-        let found = self.best(&lists, limit);
+        let found = postings::intersect(&lists, limit);
         found.into_iter().map(|(doc, _)| doc).collect()
-    }
-
-    /// `postings::intersect`, noting the documents tied at its cut when
-    /// tracing, and keeping the other end of them in reversed order.
-    fn best(&mut self, lists: &[PostingList], limit: usize) -> Vec<(DocId, f64)> {
-        let Some(trace) = &mut self.trace else {
-            return postings::intersect(lists, limit);
-        };
-        let (mut best, mut at_cut) = postings::intersect_with_ties(lists, limit);
-        if self.order.ties_reversed && !at_cut.is_empty() {
-            // A tie at the cut leaves `best` full, its last score the cut's.
-            let cut = best[best.len() - 1].1;
-            let kept = best.iter().filter(|&&(_, score)| score == cut).count();
-            best.retain(|&(_, score)| score != cut);
-            at_cut.sort_unstable_by_key(|&doc| Reverse(doc));
-            best.extend(at_cut.iter().take(kept).map(|&doc| (doc, cut)));
-        }
-        trace.tied.extend(at_cut);
-        best
     }
 
     fn add_to_bucket(&mut self, keys: &mut Vec<String>) {
@@ -771,26 +591,17 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
     /// `add_to_bucket`, to `limit` documents when given, as many as the
     /// bucket holds otherwise.
     fn add_to_bucket_up_to(&mut self, keys: &mut Vec<String>, limit: Option<i64>) {
-        self.debug(|_| format!("Adding to bucket with keys {}", self::keys(keys)));
         let words = keys.iter().filter(|key| is_word(key));
         self.matched_keys.extend(words.cloned());
         let limit = limit.unwrap_or(BUCKET_MAX as i64 - self.bucket.len() as i64);
         let found = self.intersect(keys, limit);
         self.bucket.extend(found);
-        self.debug(|h| format!("{} ids in bucket so far", h.bucket.len()));
     }
 
     fn new_bucket(&mut self, keys: &mut Vec<String>, limit: i64) {
-        self.debug(|_| {
-            format!(
-                "New bucket with keys {} and limit {limit}",
-                self::keys(keys)
-            )
-        });
         let words = keys.iter().filter(|key| is_word(key));
         self.matched_keys = words.cloned().collect();
         self.bucket = self.intersect(keys, limit).into_iter().collect();
-        self.debug(|h| format!("{} ids in bucket so far", h.bucket.len()));
     }
 
     /// Results made of the documents in the bucket that have none yet:
@@ -953,7 +764,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
     /// addok's `ensure_geohash_results_are_included_if_center_is_given`.
     fn ensure_geohash_results_are_included_if_center_is_given(&mut self) -> bool {
         if self.bucket_overflow() && self.geohash_key() {
-            self.debug(|_| "Bucket overflow and center, force nearby look up".to_owned());
             let mut keys = self.keys.clone();
             keys.push(GEOHASH_KEY.to_owned());
             self.add_to_bucket_up_to(&mut keys, Some(self.wanted.max(BUCKET_MIN) as i64));
@@ -979,7 +789,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         let geohash = self.geohash_key();
         if geohash {
             keys.push(GEOHASH_KEY.to_owned());
-            self.debug(|_| "Adding geohash".to_owned());
         }
         if keys.len() == 1 || geohash {
             self.add_to_bucket(&mut keys);
@@ -994,34 +803,19 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             let first = self.tokens[0].frequency;
             let filter = self.filter.as_ref().map(|filter| filter.len());
             if first < INTERSECT_LIMIT {
-                self.debug(|_| "Under INTERSECT_LIMIT, force intersect.".to_owned());
                 self.add_to_bucket(&mut keys);
             } else if let Some(filter) = filter {
                 let mut all_keys = keys.clone();
                 all_keys.push(FILTER_KEY.to_owned());
                 if filter < first {
-                    self.debug(|_| {
-                        format!("Filter ({filter}) more selective than token ({first}), use intersect")
-                    });
                     self.add_to_bucket(&mut all_keys);
                 } else {
-                    self.debug(|_| {
-                        format!("Token ({first}) and filter ({filter}) both large, manual scan")
-                    });
                     let found = self.manual_scan(&all_keys);
                     self.bucket.extend(found);
-                    self.debug(|h| format!("{} results after scan", h.bucket.len()));
                 }
             } else {
-                self.debug(|h| {
-                    format!(
-                        "INTERSECT_LIMIT hit, manual scan on '{}'",
-                        h.tokens[0].value
-                    )
-                });
                 let found = self.manual_scan(&keys);
                 self.bucket.extend(found);
-                self.debug(|h| format!("{} results after scan", h.bucket.len()));
             }
         }
         false
@@ -1030,7 +824,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
     /// addok's `manual_scan` script: of the first key's 501 best documents,
     /// those every other key holds, up to `wanted`. The filter key's
     /// documents are a set, as Redis's are.
-    fn manual_scan(&mut self, keys: &[String]) -> Vec<DocId> {
+    fn manual_scan(&self, keys: &[String]) -> Vec<DocId> {
         let index = self.index;
         let filter = self.filter.clone();
         let holds = |key: &String, doc: DocId| match (key == FILTER_KEY, &filter) {
@@ -1041,7 +835,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             return Vec::new();
         };
         let mut candidates = Vec::new();
-        for (doc, _) in self.best(&[first], MANUAL_SCAN) {
+        for (doc, _) in postings::intersect(&[first], MANUAL_SCAN) {
             if keys[1..].iter().all(|key| holds(key, doc)) {
                 candidates.push(doc);
             }
@@ -1056,7 +850,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         if !self.meaningful.is_empty() || self.common.is_empty() {
             return false;
         }
-        self.debug(|_| "Only commons, trying autocomplete".to_owned());
         let common = self.common.clone();
         self.autocomplete(&common, false, false);
         self.meaningful = self.common[..1].to_vec();
@@ -1072,9 +865,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         }
         let tokens = self.tokens.clone();
         self.autocomplete(&tokens, true, false);
-        if !self.bucket_empty() {
-            self.debug(|_| "Only common terms. Return.".to_owned());
-        }
         !self.bucket_empty()
     }
 
@@ -1085,7 +875,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             return false;
         }
         if !self.autocomplete {
-            self.debug(|_| "Autocomplete not active. Abort.".to_owned());
             return false;
         }
         let meaningful = self.meaningful.clone();
@@ -1104,7 +893,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         let Some(last) = self.last_token.clone() else {
             return;
         };
-        self.debug(|_| format!("Autocompleting {}", last.value));
         let keys: Vec<String> = tokens
             .iter()
             .filter(|token| !token.is_last)
@@ -1114,13 +902,12 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         sets.push(index.edge_ngram(&last.value));
         let candidates = postings::intersect_sets(&sets);
         if candidates.is_empty() {
-            self.debug(|_| "No candidates. Aborting.".to_owned());
             return;
         }
         let list = |token: TokenId| index.postings(index.word(token));
         // addok's Lua scripts order them, by best score for one token, by
         // frequency otherwise, both descending; their sort is unstable, ours
-        // keeps byte order among equals, or the order given.
+        // keeps byte order among equals.
         let mut ordered: Vec<(TokenId, f64)> = candidates
             .into_iter()
             .map(|token| {
@@ -1132,20 +919,13 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
                 (token, order)
             })
             .collect();
-        let given = |token: TokenId| {
-            let word = index.word(token);
-            let at = self.order.candidates.iter().position(|candidate| candidate == word);
-            at.unwrap_or(usize::MAX)
-        };
-        ordered.sort_by(|a, b| b.1.total_cmp(&a.1).then(given(a.0).cmp(&given(b.0))));
+        ordered.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (token, _) in ordered {
             let word = index.word(token);
             if skip_commons && list(token).map_or(0, |list| list.len()) > COMMON_THRESHOLD {
-                self.debug(|_| format!("Skip common token to autocomplete w|{word}"));
                 continue;
             }
             if !self.bucket_overflow() || holds(&self.not_found, &last.value) {
-                self.debug(|_| format!("Trying to extend bucket. Autocomplete w|{word}"));
                 let mut extended = keys.clone();
                 extended.push(word.to_owned());
                 if use_geohash && self.geohash_key() {
@@ -1185,7 +965,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             self.keys = keys;
             // Autocomplete computes before cream is checked.
             if !self.autocomplete && self.has_cream() && self.cream() < BUCKET_MIN {
-                self.debug(|_| "Cream found. Returning.".to_owned());
                 return true;
             }
         } else {
@@ -1201,7 +980,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         }
         for token in self.common.clone() {
             if !holds(&self.meaningful, &token.value) && self.bucket_overflow() {
-                self.debug(|_| format!("Now considering also common token {}", token.value));
                 self.meaningful.push(token);
                 self.keys = self
                     .meaningful
@@ -1246,10 +1024,8 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         if !dry || tokens.is_empty() {
             return;
         }
-        let tried = self::tokens(tokens);
         tokens.sort_by_key(|token| Reverse(token.len()));
         let tokens = tokens.clone();
-        self.debug(|_| format!("Fuzzy on. Trying with {tried}."));
         let mut allkeys = self.keys.clone();
         if include_common {
             let unused = self
@@ -1271,13 +1047,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             if try_one.is_digit() {
                 continue;
             }
-            self.debug(|_| {
-                format!(
-                    "Going fuzzy with {} and {}",
-                    try_one.value,
-                    self::keys(&keys)
-                )
-            });
             // The neighbours the index knows, in the order they were made:
             // swaps first.
             let mut known: Vec<TokenId> = Vec::new();
@@ -1294,9 +1063,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
                 .iter()
                 .map(|&token| index.word(token).to_owned())
                 .collect();
-            if !words.is_empty() {
-                self.debug(|_| format!("Found fuzzy candidates {words:?}"));
-            }
             for word in words {
                 if self.bucket_dry() {
                     let mut extended = keys.clone();
@@ -1322,19 +1088,11 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             .collect();
         tokens.sort_by(|a, b| a.value.cmp(&b.value));
         tokens.dedup_by(|a, b| a.value == b.value);
-        let words = &self.order.tokens;
-        let rank = |token: &Token| words.iter().position(|word| *word == token.value);
-        tokens.sort_by_key(|token| rank(token).unwrap_or(words.len()));
-        let mut overflow = false;
         for mut relation in self.relations(&tokens) {
             self.add_to_bucket(&mut relation);
             if self.bucket_overflow() {
-                overflow = true;
                 break;
             }
-        }
-        if !overflow {
-            self.debug(|_| "No relation extrapolated.".to_owned());
         }
         false
     }
@@ -1404,7 +1162,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
         if self.bucket_empty()
             || self.meaningful.len() as i64 - 1 > self.should_match_threshold as i64
         {
-            self.debug(|_| "Bucket dry. Trying to remove 1 meaningful token.".to_owned());
             // Numbers first, then by frequency, both descending.
             let order = |token: &Token| (if token.is_digit() { 2 } else { 1 }, token.frequency);
             self.meaningful.sort_by_key(|token| Reverse(order(token)));
@@ -1417,7 +1174,6 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
                 }
             }
             if self.bucket_empty() && meaningful.len() > 3 {
-                self.debug(|_| "Bucket still empty, remove 2 meaningful tokens.".to_owned());
                 'pairs: for token in &meaningful {
                     for other in &meaningful {
                         if token.value != other.value {
@@ -1863,7 +1619,7 @@ mod tests {
         assert!(paris.distance.unwrap() > 390_000.0);
         assert_eq!(paris.score, python_sum(&[paris.importance, paris.str_distance, 0.0]) / 1.2);
         // Without a position, no distance, and the score addok-csv gives.
-        let anywhere = search_filtered(&index, "rue lima", 3, &Filters::default()).unwrap();
+        let anywhere = search(&index, "rue lima", 3).unwrap();
         assert!(anywhere.iter().all(|found| found.distance.is_none()));
     }
 
@@ -1902,35 +1658,10 @@ mod tests {
     }
 
     #[test]
-    fn tries_autocomplete_s_words_of_equal_score_in_the_order_given() {
-        let street = |id: &str, city: &str| {
-            Document::from_ndjson(&format!(
-                r#"{{"id":"{id}","banId":null,"type":"street","name":"Rue Lima","postcode":"82000","citycode":"{}","city":"{city}","context":"","x":0,"y":0,"lon":1.3,"lat":44.0,"importance":0.5}}"#,
-                &id[..5]
-            ))
-            .unwrap()
-        };
-        let mut bytes = crate::index::AlignedBytes::default();
-        crate::index::write([street("82001_0001", "Montjoie"), street("82002_0001", "Montjoli")], &mut bytes).unwrap();
-        let index = Index::open(bytes).unwrap();
-        let tried = |candidates: &[&str]| {
-            let order = Order { candidates: candidates.iter().map(|&word| word.to_owned()).collect(), ..Order::default() };
-            let options = Options { limit: 3, autocomplete: true, ..Options::default() };
-            let (_, trace) = search_traced(&index, "rue lima mon", &options, &order).unwrap();
-            let steps = trace.steps.iter().filter(|step| step.starts_with("Trying to extend bucket"));
-            steps.map(|step| step.rsplit('|').next().unwrap().to_owned()).collect::<Vec<_>>()
-        };
-        // Byte order by default; addok's Lua sort may have taken the other.
-        assert_eq!(tried(&[]), ["monjoi", "monjoli"]);
-        assert_eq!(tried(&["monjoli", "monjoi"]), ["monjoli", "monjoi"]);
-    }
-
-    #[test]
     fn scores_labels_by_the_query_they_hold_when_autocompleting() {
         let index = two_communes();
         let distances = |query: &str, autocomplete: bool| {
-            let search = if autocomplete { search_autocomplete } else { search_filtered };
-            let found = search(&index, query, 3, &Filters::default()).unwrap();
+            let found = search_with(&index, query, &Options { limit: 3, autocomplete, ..Options::default() }).unwrap();
             found.iter().map(|found| (found.label().to_owned(), found.str_distance)).collect::<Vec<_>>()
         };
         // A label the query begins: 0.9; the query itself: 1; a label it is
@@ -1947,6 +1678,10 @@ mod tests {
         found.iter().map(Found::id).collect()
     }
 
+    fn search_filtered<B: AsRef<[u8]>>(index: &Index<B>, query: &str, filters: &Filters) -> Vec<Found> {
+        search_with(index, query, &Options { limit: 3, filters: filters.clone(), ..Options::default() }).unwrap()
+    }
+
     fn filters(kind: &[&str], citycode: &[&str], postcode: &[&str]) -> Filters {
         let owned = |values: &[&str]| values.iter().map(|value| value.to_string()).collect();
         Filters {
@@ -1959,7 +1694,7 @@ mod tests {
     #[test]
     fn keeps_only_the_documents_a_filter_holds() {
         let index = two_communes();
-        let search = |filters: &Filters| search_filtered(&index, "rue lima", 3, filters).unwrap();
+        let search = |filters: &Filters| search_filtered(&index, "rue lima", filters);
         assert_eq!(ids(&search(&Filters::default())).len(), 2);
         assert_eq!(ids(&search(&filters(&[], &[], &["69001"]))), ["69381_0001"]);
         assert_eq!(ids(&search(&filters(&[], &["75101"], &[]))), ["75101_0001"]);
@@ -1976,7 +1711,7 @@ mod tests {
     #[test]
     fn matches_house_numbers_as_the_type_filter_says() {
         let index = two_communes();
-        let search = |query: &str, filters: &Filters| search_filtered(&index, query, 3, filters).unwrap();
+        let search = |query: &str, filters: &Filters| search_filtered(&index, query, filters);
         let paris = filters(&[], &["75101"], &[]);
         assert_eq!(search("4 rue lima", &paris)[0].kind(), "housenumber");
         // A street filter leaves the house number aside.
@@ -1996,11 +1731,11 @@ mod tests {
         let index = two_communes();
         let none = Filters::default();
         let plain = |query: &str, filters: &Filters| {
-            let found = search_filtered(&index, query, 3, filters).unwrap();
+            let found = search_filtered(&index, query, filters);
             plain_number(&index, query, filters, &found[0]).unwrap()
         };
         // The BAN has 4, not 4 bis: the street answers its 4, its scores kept.
-        let street = &search_filtered(&index, "4 bis rue lima paris", 3, &none).unwrap()[0];
+        let street = &search_filtered(&index, "4 bis rue lima paris", &none)[0];
         assert_eq!(street.kind(), "street");
         let four = plain("4 bis rue lima paris", &none).unwrap();
         assert_eq!(four.kind(), "housenumber");
@@ -2036,58 +1771,21 @@ mod tests {
     }
 
     #[test]
-    fn keeps_either_end_of_a_tie_at_a_cut() {
+    fn keeps_the_first_documents_of_a_tie_at_a_cut() {
         // A hundred and two equal streets, of which the bucket keeps a
-        // hundred: the order picks the two it drops.
+        // hundred.
         let index = index(&["Lima"; 102]);
-        let ids = |order: &Order| {
-            let (found, trace) = search_traced(&index, "lima", &Options { limit: 3, ..Options::default() }, order).unwrap();
-            assert_eq!(trace.tied.len(), 102);
-            let ids: Vec<String> = found.iter().map(|found| found.id().to_owned()).collect();
-            ids
-        };
-        assert_eq!(ids(&Order::default()), ["100", "101", "102"]);
-        let reversed = Order {
-            ties_reversed: true,
-            ..Order::default()
-        };
-        assert_eq!(ids(&reversed), ["102", "103", "104"]);
+        assert_eq!(ids(&search(&index, "lima", 3).unwrap()), ["100", "101", "102"]);
     }
 
     #[test]
-    fn groups_relations_in_the_order_given() {
+    fn groups_relations_by_bytes() {
         // Each word shares a street with the next, the last with the first,
         // so a token joins the group of whichever neighbour comes first.
         let index = index(&["Lima Oslo", "Oslo Rome", "Rome Kiev", "Kiev Lima"]);
-        let groups = |order: &Order| {
-            let (_, trace) = search_traced(&index, "lima oslo rome kiev", &Options { limit: 3, ..Options::default() }, order).unwrap();
-            let steps = trace.steps.into_iter();
-            let keys = steps.filter_map(|step| {
-                let keys = step.strip_prefix("Adding to bucket with keys ");
-                keys.map(str::to_owned)
-            });
-            keys.collect::<Vec<String>>()
-        };
-        // By bytes: kiev, lima, oslo, rom.
-        assert_eq!(
-            groups(&Order::default()),
-            [
-                "['w|kiev', 'w|lima']",
-                "['w|lima', 'w|oslo']",
-                "['w|kiev', 'w|rom']"
-            ]
-        );
-        let given = Order {
-            tokens: ["oslo", "rom", "kiev", "lima"].map(str::to_owned).to_vec(),
-            ..Order::default()
-        };
-        assert_eq!(
-            groups(&given),
-            [
-                "['w|oslo', 'w|rom']",
-                "['w|rom', 'w|kiev']",
-                "['w|oslo', 'w|lima']"
-            ]
-        );
+        let helper = Helper::new(&index, "lima oslo rome kiev", &Options::default()).unwrap();
+        let mut tokens = helper.meaningful.clone();
+        tokens.sort_by(|a, b| a.value.cmp(&b.value));
+        assert_eq!(helper.relations(&tokens), [["kiev", "lima"], ["lima", "oslo"], ["kiev", "rom"]]);
     }
 }

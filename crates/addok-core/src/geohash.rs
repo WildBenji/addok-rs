@@ -7,8 +7,6 @@
 /// addok's `GEOHASH_PRECISION`.
 pub const PRECISION: usize = 7;
 
-const BASE32: &[u8; 32] = b"0123456789bcdefghjkmnpqrstuvwxyz";
-
 /// The bits a cell gives each axis: longitude takes the first bit, and so
 /// one more when their sum is odd.
 const LON_BITS: u32 = (5 * PRECISION as u32).div_ceil(2);
@@ -69,26 +67,6 @@ pub fn ring(code: Cell, k: i64) -> Vec<Cell> {
     cells
 }
 
-/// A cell as python-geohash writes it, in base 32.
-pub fn text(code: Cell) -> String {
-    let total = LAT_BITS + LON_BITS;
-    (0..PRECISION as u32)
-        .map(|i| BASE32[(code >> (total - 5 * (i + 1)) & 31) as usize] as char)
-        .collect()
-}
-
-/// The cell python-geohash writes so; none for another length or a
-/// character outside its base 32.
-pub fn parse(text: &str) -> Option<Cell> {
-    if text.len() != PRECISION {
-        return None;
-    }
-    text.bytes().try_fold(0, |code, byte| {
-        let value = BASE32.iter().position(|&c| c == byte)?;
-        Some(code << 5 | value as Cell)
-    })
-}
-
 /// A coordinate's index among `bits`-bit slices of [-1, 1), from its
 /// fraction of its axis: exact, the fraction scaled by a power of two.
 fn index(fraction: f64, bits: u32) -> i64 {
@@ -125,6 +103,16 @@ fn decode(code: Cell) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BASE32: &[u8; 32] = b"0123456789bcdefghjkmnpqrstuvwxyz";
+
+    /// A cell as python-geohash writes it, in base 32.
+    fn text(code: Cell) -> String {
+        let total = LAT_BITS + LON_BITS;
+        (0..PRECISION as u32)
+            .map(|i| BASE32[(code >> (total - 5 * (i + 1)) & 31) as usize] as char)
+            .collect()
+    }
 
     /// python-geohash 0.8.5's C extension's own answers: a position, its
     /// cell, and the cells `expand` gives, sorted. On cell boundaries, in
@@ -172,7 +160,6 @@ mod tests {
         for &(lat, lon, code, expanded) in VECTORS {
             let cell = encode(lat, lon).unwrap();
             assert_eq!(text(cell), code, "{lat}, {lon}");
-            assert_eq!(parse(code), Some(cell));
             let mut cells: Vec<String> = expand(cell).into_iter().map(text).collect();
             cells.sort();
             assert_eq!(cells.join(" "), expanded, "{code}");

@@ -80,17 +80,6 @@ impl<'a> PostingList<'a> {
 /// seed. addok keeps only the ids (`Search.intersect`), so no sum reaches a
 /// result's score.
 pub fn intersect(lists: &[PostingList], limit: usize) -> Vec<(DocId, f64)> {
-    select(lists, limit, false).0
-}
-
-/// `intersect`, and the documents tied at its cut: when the limit falls
-/// among documents of equal score, all of them, kept or not, since another
-/// tie-break, such as addok's, could keep others.
-pub fn intersect_with_ties(lists: &[PostingList], limit: usize) -> (Vec<(DocId, f64)>, Vec<DocId>) {
-    select(lists, limit, true)
-}
-
-fn select(lists: &[PostingList], limit: usize, ties: bool) -> (Vec<(DocId, f64)>, Vec<DocId>) {
     let mut lists = lists.to_vec();
     lists.sort_by_key(|list| list.ids.len());
     let ids: Vec<&[DocId]> = lists.iter().map(|list| list.ids).collect();
@@ -100,18 +89,12 @@ fn select(lists: &[PostingList], limit: usize, ties: bool) -> (Vec<(DocId, f64)>
         let first = scores.next().unwrap();
         found.push((id, scores.fold(first, |sum, score| sum + score)));
     });
-    let mut tied = Vec::new();
     if found.len() > limit && limit > 0 {
         found.select_nth_unstable_by(limit - 1, by_rank);
-        let cut = found[limit - 1].1;
-        if ties && found[limit..].iter().any(|&(_, score)| score == cut) {
-            let at_cut = found.iter().filter(|&&(_, score)| score == cut);
-            tied = at_cut.map(|&(doc, _)| doc).collect();
-        }
     }
     found.truncate(limit);
     found.sort_unstable_by(by_rank);
-    (found, tied)
+    found
 }
 
 /// The members found in every set, ascending. Each set is sorted ascending,
@@ -274,15 +257,9 @@ mod tests {
     }
 
     #[test]
-    fn tells_the_documents_tied_at_its_cut() {
+    fn keeps_the_first_documents_tied_at_its_cut() {
         let a = list(&[(1, 3.0), (2, 2.0), (3, 2.0), (4, 2.0), (5, 1.0)]);
-        let (best, mut tied) = intersect_with_ties(&[a.view()], 2);
-        assert_eq!(best, [(1, 3.0), (2, 2.0)]);
-        tied.sort_unstable();
-        assert_eq!(tied, [2, 3, 4]);
-        // A cut between two scores ties nothing.
-        assert!(intersect_with_ties(&[a.view()], 4).1.is_empty());
-        assert!(intersect_with_ties(&[a.view()], 10).1.is_empty());
+        assert_eq!(intersect(&[a.view()], 2), [(1, 3.0), (2, 2.0)]);
     }
 
     #[test]
