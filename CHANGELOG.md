@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.1.0 — 2026-12-27
 
-Two options for clients that need `/search`'s answers in a file: another limit, and unrounded scores. Without them, answers are byte-identical, and the index format is unchanged: no rebuild.
+Two options for clients that need `/search`'s answers in a file: another limit, and unrounded scores. Without them, answers are byte-identical, and the index format is unchanged: no rebuild. Contributed by Cédric Roux ([#1](https://github.com/WildBenji/addok-rs/pull/1)), the first contribution to addok-rs.
 
 ### Added
 

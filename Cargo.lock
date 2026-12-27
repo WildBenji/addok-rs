@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "addok-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "addok-core",
  "arrow",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "addok-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "deunicode",
