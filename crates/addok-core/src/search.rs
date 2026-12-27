@@ -284,7 +284,7 @@ pub fn plain_number<B: AsRef<[u8]>>(
         Some(&housenumber.number),
         "housenumber",
     );
-    let labels = pieces.iter().map(|label| label.join(" ")).collect();
+    let labels = pieces.iter().map(join).collect();
     Ok(Some(Found { document, housenumber: Some(housenumber), labels, ..found.clone() }))
 }
 
@@ -729,7 +729,7 @@ impl<'i, B: AsRef<[u8]>> Helper<'i, B> {
             housenumber.as_ref().map(|number| number.number.as_str()),
             kind,
         );
-        let labels = pieces.iter().map(|label| label.join(" ")).collect();
+        let labels = pieces.iter().map(join).collect();
         Found {
             doc,
             document,
@@ -1346,9 +1346,9 @@ fn bigram(pair: &[u8]) -> usize {
 /// A label folded into `folded`: its pieces, each folded once and kept in
 /// `pieces`, joined. Folding turns every run of spaces and symbols into one
 /// space, so the pieces fold as the whole would.
-fn fold_label<'p>(label: &[&'p str], pieces: &mut Vec<(&'p str, String)>, folded: &mut String) {
+fn fold_label<'p>(label: &Label<'p>, pieces: &mut Vec<(&'p str, String)>, folded: &mut String) {
     folded.clear();
-    for &piece in label {
+    for &piece in label.iter().flatten() {
         let i = match pieces.iter().position(|&(raw, _)| raw == piece) {
             Some(i) => i,
             None => {
@@ -1393,61 +1393,58 @@ fn compare_ngrams(label: &str, query: &str, query_bigrams: &mut QueryBigrams) ->
     same as f64 / all as f64
 }
 
+/// A label's pieces, which it joins with spaces.
+type Label<'d> = [Option<&'d str>; 4];
+
+/// A label as addok writes it.
+fn join(label: &Label) -> String {
+    label.iter().flatten().copied().collect::<Vec<_>>().join(" ")
+}
+
+/// addok's `_rawattr`: a list as is, else the value alone; an empty one when
+/// there is none.
+fn values<'a, 'd>(text: &'a TextRef<'d>) -> &'a [&'d str] {
+    match text {
+        TextRef::Many(values) if !values.is_empty() => values,
+        TextRef::One(value) => std::slice::from_ref(value),
+        _ => &[""],
+    }
+}
+
 /// addok-france's `make_labels`: for each name and city, the variants the
 /// query is compared with, the most complete first; the first is the
-/// result's label. Each is given as its pieces, which it joins with spaces.
+/// result's label.
 fn labels<'d>(
     name: &TextRef<'d>,
     postcode: &TextRef<'d>,
     city: &TextRef<'d>,
     housenumber: Option<&'d str>,
     kind: &str,
-) -> Vec<Vec<&'d str>> {
-    // addok's `_rawattr`: a list as is (empty: one missing value), else
-    // the value alone; and `result.postcode`, the first value.
-    let values = |text: &TextRef<'d>| -> Vec<Option<&'d str>> {
-        match text {
-            TextRef::Many(values) if values.is_empty() => vec![None],
-            TextRef::Many(values) => values.iter().map(|&value| Some(value)).collect(),
-            TextRef::One(value) => vec![Some(*value)],
-            TextRef::Null | TextRef::Absent => vec![None],
+) -> Vec<Label<'d>> {
+    let postcode = Some(values(postcode)[0]).filter(|postcode| !postcode.is_empty());
+    let mut all = Vec::with_capacity(8);
+    let mut add = |[first, second, third]: [Option<&'d str>; 3]| {
+        if housenumber.is_some() {
+            all.push([housenumber, first, second, third]);
         }
+        all.push([None, first, second, third]);
     };
-    let names: Vec<&str> = values(name)
-        .into_iter()
-        .map(Option::unwrap_or_default)
-        .collect();
-    let cities = values(city);
-    let postcode = values(postcode)
-        .swap_remove(0)
-        .filter(|postcode| !postcode.is_empty());
-    let add = |labels: &mut Vec<Vec<&'d str>>, label: Vec<&'d str>| {
-        if let Some(number) = housenumber {
-            labels.insert(0, [&[number], &label[..]].concat());
-            labels.insert(1, label);
-        } else {
-            labels.insert(0, label);
-        }
-    };
-    let mut all = Vec::new();
-    for &name in &names {
-        for city in &cities {
-            let mut labels = Vec::new();
-            if let Some(postcode) = postcode
-                && kind == "municipality"
-            {
-                add(&mut labels, vec![name, postcode]);
-                add(&mut labels, vec![postcode, name]);
-            }
-            add(&mut labels, vec![name]);
-            if let Some(city) = city.filter(|city| !city.is_empty() && *city != name) {
-                add(&mut labels, vec![name, city]);
-                if let Some(postcode) = postcode {
-                    add(&mut labels, vec![name, postcode]);
-                    add(&mut labels, vec![name, postcode, city]);
+    for &name in values(name) {
+        for &city in values(city) {
+            let with_city = !city.is_empty() && city != name;
+            let (name, city) = (Some(name), Some(city));
+            if with_city {
+                if postcode.is_some() {
+                    add([name, postcode, city]);
+                    add([name, postcode, None]);
                 }
+                add([name, city, None]);
             }
-            all.extend(labels);
+            add([name, None, None]);
+            if postcode.is_some() && kind == "municipality" {
+                add([postcode, name, None]);
+                add([name, postcode, None]);
+            }
         }
     }
     all
@@ -1521,7 +1518,7 @@ mod tests {
         let labels = |document: &Document, housenumber, kind| -> Vec<String> {
             let (name, postcode) = (document.name.borrowed(), document.postcode.borrowed());
             let pieces = labels(&name, &postcode, &document.city.borrowed(), housenumber, kind);
-            pieces.iter().map(|label| label.join(" ")).collect()
+            pieces.iter().map(join).collect()
         };
         let street = Document {
             name: text("Montee de la Foret"),

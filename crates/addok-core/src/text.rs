@@ -156,7 +156,16 @@ pub fn short_ordinal(suffix: &str) -> Option<String> {
 /// made a space, spaces collapsed and trimmed. "n°5" becomes "ndeg5", and
 /// "s/ mer" "s mer".
 pub fn fold(text: &str) -> String {
-    let text = transliterate(text);
+    if !text.is_ascii() {
+        return join_words(&transliterate(text));
+    }
+    // As `transliterate` would, without its copy.
+    let mut folded = join_words(text);
+    folded.make_ascii_lowercase();
+    folded
+}
+
+fn join_words(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
     let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
     for word in words.filter(|word| !word.is_empty()) {
