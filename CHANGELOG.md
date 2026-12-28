@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.1 — 2026-12-28
+
+Two dependencies whose versions were withdrawn, and maintenance of the project's own tests. No change in answers, and the index format is v0.16.0's: no rebuild.
+
+### Changed
+
+- **`serde` 1.0.230 and `pin-project-lite` 0.2.19.** The versions v1.1.0 was built with have since been withdrawn (yanked) from crates.io.
+- **`flate2` is a dev-dependency of `addok-core` again,** for tests and examples that read gzipped data. It is not compiled into the library.
+
 ## v1.1.0 — 2026-12-27
 
 Two options for clients that need `/search`'s answers in a file: another limit, and unrounded scores. Without them, answers are byte-identical, and the index format is unchanged: no rebuild. Contributed by Cédric Roux ([#1](https://github.com/WildBenji/addok-rs/pull/1)), the first contribution to addok-rs.
@@ -38,7 +47,7 @@ Faster geocoding, a request that could hold a core for good, and output files th
 
 ### Documentation
 
-- **The README and the guide no longer give match rates with addok.** They came from a comparison harness that is no longer trusted and is not in this repository. The README now says which rules addok-rs follows, and where answers may differ.
+- **The README and the guide no longer give match rates with addok.** They came from a comparison that is no longer trusted and is not in this repository. The README now says which rules addok-rs follows, and where answers may differ.
 
 ## v0.17.0 — 2026-11-26
 
